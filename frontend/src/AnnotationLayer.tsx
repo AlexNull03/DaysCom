@@ -1,5 +1,6 @@
 import type { ReaderAnnotation } from '@dayscom/contracts';
 import { useEffect, useRef, useState } from 'react';
+import { ObjectAnnotation } from './ObjectAnnotation';
 
 export type AnnotationTool = 'select' | 'ink' | 'eraser' | 'text';
 
@@ -101,18 +102,7 @@ export function AnnotationLayer({ documentId, pageNumber, pageWidth, pageHeight,
   };
 
   return <div className="annotation-layer" style={{ width: pageWidth * zoom, height: pageHeight * zoom }}>
-    {pageAnnotations.filter((annotation) => annotation.type !== 'ink').map((annotation) => {
-      const data = annotation.data;
-      const style = {
-        left: (data.x || 0) * zoom,
-        top: (pageHeight - (data.y || 0) - (data.height || 0)) * zoom,
-        width: (data.width || 200) * zoom,
-        height: (data.height || 100) * zoom,
-      };
-      return annotation.type === 'text'
-        ? <div key={annotation.id} className="text-annotation" contentEditable={tool === 'select'} suppressContentEditableWarning onBlur={(event) => onSave({ ...annotation, data: { ...data, text: event.currentTarget.textContent || '' } })} style={{ ...style, color: data.color, background: data.background, fontSize: (data.fontSize || 16) * zoom, pointerEvents: tool === 'select' ? 'auto' : 'none' }}>{data.text}</div>
-        : <img key={annotation.id} className="image-annotation" style={style} src={data.dataUrl || `data:image/png;base64,${data.base64}`} alt="图片批注" />;
-    })}
+    {pageAnnotations.filter((annotation) => annotation.type !== 'ink').map((annotation) => <ObjectAnnotation key={annotation.id} annotation={annotation} pageHeight={pageHeight} zoom={zoom} tool={tool} onSave={onSave} />)}
     <canvas ref={canvasRef} data-testid="annotation-canvas" className={`annotation-canvas tool-${tool}`} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} />
   </div>;
 }

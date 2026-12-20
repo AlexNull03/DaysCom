@@ -34,6 +34,7 @@ class ReaderDocument(CamelModel):
     page_count: int
     current_page: int = 1
     zoom: float = 1.0
+    view_mode: str = "single"
     ocr_status: str = "not_requested"
     created_at: str
     updated_at: str
@@ -45,6 +46,8 @@ class ReaderInstance:
     document_id: str
     current_page: int
     zoom: float
+    view_mode: str
+    visible_pages: list[dict]
 
 
 class _HtmlText(HTMLParser):
@@ -144,14 +147,14 @@ class ReaderService:
 
     async def open_document(self, document_id: str) -> dict:
         document = await self.get(document_id)
-        instance = ReaderInstance(new_id("rdr"), document_id, document.current_page, document.zoom)
+        instance = ReaderInstance(new_id("rdr"), document_id, document.current_page, document.zoom, document.view_mode, [{"page": document.current_page, "visibleRatio": 1.0}])
         self.instances[instance.id] = instance
         return {"instanceId": instance.id, "document": document.model_dump(by_alias=True)}
 
     async def close(self, instance_id: str) -> None:
         self.instances.pop(instance_id, None)
 
-    async def set_state(self, instance_id: str, current_page: int, zoom: float) -> dict:
+    async def set_state(self, instance_id: str, current_page: int, zoom: float, view_mode: str | None = None, visible_pages: list[dict] | None = None) -> dict:
         instance = self._instance(instance_id)
         document = await self.get(instance.document_id)
         if not 1 <= current_page <= document.page_count:
@@ -160,8 +163,20 @@ class ReaderService:
             raise ServiceError("invalid_input", "缩放必须在 0.5 到 3 之间")
         instance.current_page = current_page
         instance.zoom = zoom
+        if view_mode is not None:
+            if view_mode not in {"single", "continuous"}:
+                raise ServiceError("invalid_input", "阅读模式必须是 single 或 continuous")
+            instance.view_mode = view_mode
+        if visible_pages:
+            instance.visible_pages = [
+                {"page": item["page"], "visibleRatio": max(0.0, min(1.0, float(item["visibleRatio"])))}
+                for item in visible_pages if 1 <= item.get("page", 0) <= document.page_count
+            ]
+        elif instance.view_mode == "single":
+            instance.visible_pages = [{"page": current_page, "visibleRatio": 1.0}]
         document.current_page = current_page
         document.zoom = zoom
+        document.view_mode = instance.view_mode
         document.updated_at = now_iso()
         await self._put(document)
         return document.model_dump(by_alias=True)
@@ -175,8 +190,8 @@ class ReaderService:
         instance = self._instance(instance_id)
         return {
             "documentId": instance.document_id, "currentPage": instance.current_page,
-            "visiblePages": [{"page": instance.current_page, "visibleRatio": 1.0}],
-            "zoom": instance.zoom, "observedAt": now_iso(),
+            "visiblePages": instance.visible_pages,
+            "zoom": instance.zoom, "viewMode": instance.view_mode, "observedAt": now_iso(),
         }
 
     async def read(self, instance_id: str, page_range: str | None = None) -> dict:
@@ -230,7 +245,7 @@ class ReaderService:
                         if annotation["type"] == "text":
                             if data.get("background"):
                                 page.draw_rect(rect, fill=_color(data["background"]), color=None, overlay=True)
-                            result = page.insert_textbox(rect, str(data.get("text", "")), fontname="china-s", fontsize=float(data.get("fontSize", 16)), color=_color(data.get("color", "#111111")))
+                            result = page.insert_textbox(rect, str(data.get("text", "")), fontname="china-s", fontsize=float(data.get("fontSize", 16)), color=_color(data.get("color", "#111111")), rotate=int(data.get("rotation", 0)) % 360)
                             if result < 0:
                                 warnings.append(f"文本批注 {annotation['id']} 可能未完全显示")
                         else:

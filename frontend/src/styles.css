@@ -268,3 +268,21 @@ button:disabled { cursor: not-allowed; opacity: .38; }
 .text-annotation { padding: 4px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
 .image-annotation { object-fit: fill; }
 @media (max-width: 900px) { .annotation-count { display: none; } .reader-annotation-toolbar { padding: 6px 8px; } }
+
+/* M3 object transforms */
+.object-annotation { z-index: 5; padding: 0; transform-origin: center; }
+.object-annotation:hover { outline: 1px dashed #8d7bd0; }
+.object-annotation > img { display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
+.text-annotation-content { width: 100%; height: 100%; overflow: hidden; padding: 4px; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
+.object-handle { position: absolute; z-index: 6; display: block; width: 20px; height: 20px; padding: 0; border: 1px solid #7969ad; border-radius: 50%; background: #292336; color: #e5ddff; font-size: 11px; line-height: 18px; }
+.object-annotation:hover .object-handle, .object-handle:focus { display: block; }
+.drag-handle { top: 2px; left: 2px; cursor: move; }
+.rotate-handle { top: 2px; right: 2px; cursor: pointer; }
+.resize-handle { right: 2px; bottom: 2px; cursor: nwse-resize; }
+
+/* M3 continuous reading */
+.continuous-pages { display: flex; min-width: 100%; flex-direction: column; align-items: center; gap: 18px; }
+.continuous-page { display: grid; place-items: start center; width: 100%; scroll-margin-top: 12px; }
+.continuous-page .annotation-stage { flex: 0 0 auto; box-shadow: 0 5px 25px #0007; }
+.page-placeholder { display: grid; place-items: center; width: 100%; height: 100%; color: #888; font-size: 12px; }
+.reader-mode-tabs { margin-left: 4px; }

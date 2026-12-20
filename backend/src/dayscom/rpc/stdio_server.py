@@ -120,7 +120,7 @@ class RpcServer:
             "reader.import": lambda: self.reader.import_document(params["path"]),
             "reader.open": lambda: self.reader.open_document(params["documentId"]),
             "reader.close": lambda: self.reader.close(params["instanceId"]),
-            "reader.set_state": lambda: self.reader.set_state(params["instanceId"], params["currentPage"], params["zoom"]),
+            "reader.set_state": lambda: self.reader.set_state(params["instanceId"], params["currentPage"], params["zoom"], params.get("viewMode"), params.get("visiblePages")),
             "reader.pdf": lambda: self.reader.pdf_base64(params["documentId"]),
             "reader.annotations": lambda: self.annotations.state(params["documentId"], params.get("pageNumber")),
             "reader.apply_annotation": lambda: self.annotations.apply(params["documentId"], params["operation"], params["annotation"], params["expectedVersion"]),

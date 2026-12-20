@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('daysCom', {
   importReaderDocument: (path: string) => invoke('reader:import', { path }),
   openReaderDocument: (documentId: string) => invoke('reader:open', { documentId }),
   closeReaderDocument: (instanceId: string) => invoke('reader:close', { instanceId }),
-  setReaderState: (instanceId: string, currentPage: number, zoom: number) => invoke('reader:set-state', { instanceId, currentPage, zoom }),
+  setReaderState: (instanceId: string, currentPage: number, zoom: number, viewMode?: string, visiblePages?: { page: number; visibleRatio: number }[]) => invoke('reader:set-state', { instanceId, currentPage, zoom, viewMode, visiblePages }),
   getReaderPdf: (documentId: string) => invoke('reader:pdf', { documentId }),
   getReaderAnnotations: (documentId: string, pageNumber?: number) => invoke('reader:annotations', { documentId, pageNumber }),
   applyReaderAnnotation: (documentId: string, operation: string, annotation: unknown, expectedVersion: number) => invoke('reader:apply-annotation', { documentId, operation, annotation, expectedVersion }),

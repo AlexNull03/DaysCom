@@ -26,11 +26,13 @@ async def test_pdf_import_state_read_and_capture(services, tmp_path):
     assert duplicate["id"] == imported["id"]
     opened = await services.reader.open_document(imported["id"])
     instance_id = opened["instanceId"]
-    await services.reader.set_state(instance_id, 2, 1.25)
+    await services.reader.set_state(instance_id, 2, 1.25, "continuous", [{"page": 1, "visibleRatio": 0.2}, {"page": 2, "visibleRatio": 0.8}])
     context = ToolContext("ses_test", "run_test")
     state = await services.registry.execute("reader_get_current_page", {"surfaceInstanceId": instance_id}, context)
     assert state["data"]["currentPage"] == 2
     assert state["data"]["zoom"] == 1.25
+    assert state["data"]["viewMode"] == "continuous"
+    assert len(state["data"]["visiblePages"]) == 2
     read = await services.registry.execute("reader_read", {"surfaceInstanceId": instance_id}, context)
     assert "page 2" in read["data"]["pages"][0]["content"]
     captured = await services.registry.execute("reader_capture_view", {"surfaceInstanceId": instance_id}, context)

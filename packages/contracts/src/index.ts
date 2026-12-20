@@ -149,6 +149,7 @@ export interface ReaderDocument {
   pageCount: number;
   currentPage: number;
   zoom: number;
+  viewMode: 'single' | 'continuous';
   ocrStatus: string;
   createdAt: string;
   updatedAt: string;
@@ -224,7 +225,7 @@ export interface DaysComApi {
   importReaderDocument(path: string): Promise<ReaderDocument>;
   openReaderDocument(documentId: string): Promise<ReaderOpenResult>;
   closeReaderDocument(instanceId: string): Promise<void>;
-  setReaderState(instanceId: string, currentPage: number, zoom: number): Promise<ReaderDocument>;
+  setReaderState(instanceId: string, currentPage: number, zoom: number, viewMode?: 'single' | 'continuous', visiblePages?: { page: number; visibleRatio: number }[]): Promise<ReaderDocument>;
   getReaderPdf(documentId: string): Promise<{ base64: string; bytes: number }>;
   getReaderAnnotations(documentId: string, pageNumber?: number): Promise<AnnotationState>;
   applyReaderAnnotation(documentId: string, operation: 'upsert' | 'delete', annotation: ReaderAnnotation, expectedVersion: number): Promise<AnnotationState>;
