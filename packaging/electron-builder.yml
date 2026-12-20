@@ -1,0 +1,46 @@
+appId: com.dayscom.desktop
+productName: DaysCom
+copyright: Copyright © 2026 DaysCom contributors
+directories:
+  output: build
+  buildResources: packaging
+files:
+  - apps/desktop/dist/**/*
+  - frontend/dist/**/*
+  - apps/desktop/package.json
+  - package.json
+extraMetadata:
+  main: apps/desktop/dist/main.js
+asar: true
+electronDist: node_modules/electron/dist
+extraResources:
+  - from: packaging/dist
+    to: backend
+    filter:
+      - dayscom-backend.exe
+  - from: ffmpeg
+    to: ffmpeg
+    filter:
+      - bin/**/*
+      - LICENSE
+      - README.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: packaging/FFMPEG_SOURCE_OFFER.txt
+    to: ffmpeg/SOURCE_OFFER.txt
+win:
+  artifactName: ${productName}-${version}.${ext}
+  target:
+    - portable
+    - nsis
+    - zip
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: DaysCom
+  uninstallDisplayName: DaysCom
+portable:
+  unpackDirName: DaysCom-Portable-Runtime

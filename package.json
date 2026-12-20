@@ -1,7 +1,10 @@
 {
   "name": "dayscom",
   "version": "0.1.0",
+  "description": "DaysCom desktop companion agent",
+  "author": "DaysCom contributors",
   "private": true,
+  "main": "apps/desktop/dist/main.js",
   "workspaces": [
     "frontend",
     "apps/desktop",
@@ -13,6 +16,9 @@
     "test:node": "npm run test -w @dayscom/frontend && npm run test -w @dayscom/desktop",
     "test:python": "node backend/run-tests.mjs",
     "test:e2e": "npm run test:e2e -w @dayscom/desktop",
+    "package:backend": "node packaging/run-pyinstaller.mjs",
+    "package:win": "npm run build && npm run package:backend && npm run package:artifacts",
+    "package:artifacts": "electron-builder --config packaging/electron-builder.yml --win portable -c.win.artifactName=DaysCom-0.1.0-Portable.exe && electron-builder --config packaging/electron-builder.yml --win nsis -c.win.artifactName=DaysCom-0.1.0-Setup.exe && electron-builder --config packaging/electron-builder.yml --win zip -c.win.artifactName=DaysCom-0.1.0-NoInstall.zip",
     "test": "npm run test:node && npm run test:python && npm run test:e2e"
   },
   "devDependencies": {

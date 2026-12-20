@@ -44,11 +44,13 @@ function registerRpc(channel: string, method: string): void {
 }
 
 app.whenReady().then(() => {
-  backend = PythonRpc.launch(rootDirectory, process.env.DAYS_COM_DATA_DIR || app.getPath('userData'));
+  const portableDirectory = process.env.PORTABLE_EXECUTABLE_DIR;
+  const dataDirectory = process.env.DAYS_COM_DATA_DIR || (portableDirectory ? path.join(portableDirectory, 'DaysComData') : app.getPath('userData'));
+  backend = PythonRpc.launch(rootDirectory, dataDirectory, app.isPackaged ? process.resourcesPath : undefined);
   browserController = new BrowserController(
     () => mainWindow,
     (state) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('browser:state', state); },
-    process.env.DAYS_COM_DATA_DIR || app.getPath('userData'),
+    dataDirectory,
   );
   backend.setUiHandler((method, params) => {
     if (method === 'browser.action' && browserController) return browserController.handle(params.action, params);

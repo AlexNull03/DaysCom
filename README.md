@@ -58,3 +58,20 @@ npm test
 5. M5：完整 Chromium 浏览器管理界面和 Browser Use。
 6. M6：三级记忆、状态管家、主动行为和完整会话挂载。
 7. M7：数据导入导出、语音试行、发布验收；安卓迁移单独立项。
+
+
+## Windows 打包（v0.1.0）
+
+打包前将 FFmpeg 完整构建放在仓库本地 `ffmpeg/`，API Key 放在 `key/`；两者均被 Git 忽略，不会进入提交。执行：
+
+```bash
+npm run package:win
+```
+
+产物位于 `build/`：
+
+- `DaysCom-0.1.0-Portable.exe`：便携版，数据保存在程序旁的 `DaysComData/`。
+- `DaysCom-0.1.0-Setup.exe`：安装版，数据保存在系统用户数据目录。
+- `DaysCom-0.1.0-NoInstall.zip`：ZIP 免安装版，数据位置与安装版一致。
+
+应用包含独立 Python 后端和 `resources/ffmpeg/bin/ffmpeg.exe`，目标机器无需另装 Python 或 FFmpeg。FFmpeg 版权属于 FFmpeg developers；其 GPLv3 许可、原构建说明、对应源码链接和未修改声明随包提供，详见 `THIRD_PARTY_NOTICES.md`。

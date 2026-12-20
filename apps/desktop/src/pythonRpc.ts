@@ -26,21 +26,25 @@ export class PythonRpc extends EventEmitter {
     });
   }
 
-  static launch(rootDirectory: string, dataDirectory: string): PythonRpc {
+  static launch(rootDirectory: string, dataDirectory: string, resourceDirectory?: string): PythonRpc {
     const localPython = path.join(rootDirectory, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
     const python = process.env.DAYS_COM_PYTHON || (existsSync(localPython) ? localPython : (process.platform === 'win32' ? 'python' : 'python3'));
     const backend = path.join(rootDirectory, 'backend');
     const source = path.join(backend, 'src');
-    const child = spawn(python, ['-u', '-m', 'dayscom.rpc.stdio_server'], {
-      cwd: backend,
-      env: {
-        ...process.env,
-        PYTHONPATH: [source, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
-        DAYS_COM_DATA_DIR: dataDirectory,
-      },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const bundledBackend = resourceDirectory ? path.join(resourceDirectory, 'backend', 'dayscom-backend.exe') : '';
+    const bundledFfmpeg = resourceDirectory ? path.join(resourceDirectory, 'ffmpeg', 'bin', 'ffmpeg.exe') : path.join(rootDirectory, 'ffmpeg', 'bin', 'ffmpeg.exe');
+    const environment = {
+      ...process.env,
+      DAYS_COM_DATA_DIR: dataDirectory,
+      ...(existsSync(bundledFfmpeg) ? { DAYS_COM_FFMPEG: bundledFfmpeg } : {}),
+    };
+    const child = bundledBackend && existsSync(bundledBackend)
+      ? spawn(bundledBackend, [], { cwd: path.dirname(bundledBackend), env: environment, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      : spawn(python, ['-u', '-m', 'dayscom.rpc.stdio_server'], {
+          cwd: backend,
+          env: { ...environment, PYTHONPATH: [source, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
+          stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+        });
     return new PythonRpc(child);
   }
 
