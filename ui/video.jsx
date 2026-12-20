@@ -54,6 +54,24 @@ export function VideoPlayer({ shown, asset, setAsset, epoch, player, allowOpen }
     return () => document.removeEventListener('fullscreenchange', update);
   }, []);
 
+  useEffect(() => {
+    const view = player.current;
+    if (!view) return;
+    function refresh(event) {
+      if (event.detail !== 'video') return;
+      const position = view.currentTime;
+      const resume = !view.paused;
+      view.addEventListener('loadedmetadata', () => {
+        view.currentTime = position;
+        view.playbackRate = speed;
+        if (resume) view.play().catch(() => setProblem('请手动恢复播放。'));
+      }, { once: true });
+      view.load();
+    }
+    window.addEventListener('dayscom-refresh', refresh);
+    return () => window.removeEventListener('dayscom-refresh', refresh);
+  }, [asset, speed]);
+
   async function work(label, action) {
     if (working) return;
     setWorking(label); setProblem(''); setFeedback('');

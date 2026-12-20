@@ -91,6 +91,12 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
 }
 
 export default function Reader({ shown, epoch, allowOpen, guard }) {
+  const [refreshKey, setRefreshKey] = useState(0);
+  useEffect(() => {
+    const refresh = event => { if (event.detail === 'reader') setRefreshKey(key => key + 1); };
+    window.addEventListener('dayscom-refresh', refresh);
+    return () => window.removeEventListener('dayscom-refresh', refresh);
+  }, []);
   const [asset, setAsset] = useState(null), [pdf, setPdf] = useState(null);
   const [page, setPage] = useState(1), [pageInput, setPageInput] = useState('1');
   const [zoom, setZoom] = useState(1), [continuous, setContinuous] = useState(false);
@@ -249,7 +255,7 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
         {dirty && <small className="muted">批注未保存</small>}
       </div>
       <div className="pdf-scroll" ref={scroller}>
-        {pages.map(number => <Page key={`${asset.id}/${continuous}/${number}`} doc={pdf} page={number} zoom={zoom}
+        {pages.map(number => <Page key={`${asset.id}/${continuous}/${number}/${refreshKey}`} doc={pdf} page={number} zoom={zoom}
           marks={layer.filter(mark => mark.page === number)} draft={draft} action={action} pointer={pointer}
           notify={number => jump(number, false)} recover={setProblem} continuous={continuous} />)}
       </div>

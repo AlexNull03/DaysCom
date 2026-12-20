@@ -71,7 +71,7 @@ function connect() {
 async function openWindow() {
   window = new BrowserWindow({
     width: 1440, height: 900, minWidth: 360, minHeight: 560, backgroundColor: '#101219',
-    title: 'DaysCom', autoHideMenuBar: true,
+    title: 'DaysCom', frame: false, autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
@@ -87,6 +87,12 @@ async function openWindow() {
     closeRequested = true;
     notify({ event: 'before-close' });
   });
+  const update = () => notify({ event: 'window', maximized: window.isMaximized() });
+  window.on('maximize', update);
+  window.on('unmaximize', update);
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'r') event.preventDefault();
+  });
   await window.loadFile(index);
 }
 
@@ -99,6 +105,13 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    ipcMain.handle('dayscom:window', (event, action) => {
+      verify(event);
+      if (action === 'minimize') window.minimize();
+      if (action === 'maximize') window.isMaximized() ? window.unmaximize() : window.maximize();
+      if (action === 'close') { window.close(); return false; }
+      return window.isMaximized();
+    });
     protocol.handle('dayscom-media', request => video.respond(request));
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
       callback(trustedFullscreen(contents, permission, details)));

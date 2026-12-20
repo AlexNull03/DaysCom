@@ -29,7 +29,7 @@ export function Sidebar({ state, area, setArea, current, create, choose, menuAct
     <nav className="nav-items" aria-label="功能">
       {areas.map(([id, label, Icon]) => <button key={id} type="button" title={label}
         className={area === id ? 'nav-item nav-item--active' : 'nav-item'} aria-current={area === id ? 'page' : undefined}
-        onClick={() => { setArea(id); close(); }}><Icon size={17} strokeWidth={1.65} /><span>{label}</span>
+        onClick={() => { setArea(id); }}><Icon size={17} strokeWidth={1.65} /><span>{label}</span>
       </button>)}
     </nav>
     <div className="sessions">

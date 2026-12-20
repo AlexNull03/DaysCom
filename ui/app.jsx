@@ -1,8 +1,9 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUpRight, ArrowRight, ChevronLeft, CircleAlert, Copy, Menu, PanelRight, RefreshCw,
+  ArrowDown, ArrowUpRight, ArrowRight, ChevronLeft, CircleAlert, Copy, RefreshCw,
   RotateCcw, Sparkles, SquarePen, UserRound,
 } from 'lucide-react';
+import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
 import Composer from './composer';
@@ -60,6 +61,14 @@ export default function App() {
   const [draft, setDraft] = useState('');
   const [area, setArea] = useState('chat');
   const [side, setSide] = useState(false);
+  const [hiddenLeft, setHiddenLeft] = useState(false);
+  const [compact, setCompact] = useState(() => matchMedia('(max-width: 760px), (max-aspect-ratio: 1/1)').matches);
+  useEffect(() => {
+    const query = matchMedia('(max-width: 760px), (max-aspect-ratio: 1/1)');
+    const change = () => { setCompact(query.matches); setSide(false); };
+    query.addEventListener('change', change);
+    return () => query.removeEventListener('change', change);
+  }, []);
   const [folded, setFolded] = useState(false);
   const [right, setRight] = useState(null);
   const [wide, setWide] = useState(() => matchMedia('(min-width: 1120px) and (min-aspect-ratio: 1/1)').matches);
@@ -386,9 +395,35 @@ export default function App() {
   const showSettings = () => setModal('settings');
   const showUsers = () => setModal('users');
   const showAudit = async () => { setAudit(await call('tool.audit')); setModal('audit'); };
-  const openArea = id => setArea(id);
+  const openArea = id => { setArea(id); setSide(false); if (!wide) setRight(false); };
+  const jump = async route => {
+    if (route.startsWith('chat/')) { await choose(route.slice(5)); return; }
+    if (route === 'chat' && R.current) { await persistDraft(); ++R.switchId; clearChat(); }
+    openArea(route);
+  };
+  const history = useHistory(area, current, state, jump);
+  const refreshPage = async () => {
+    if (connection === 'offline') return connect();
+    if (!user) { const hello = await request('hello'); applyState({ ...blank, ...hello }); return; }
+    await persistDraft();
+    await refresh();
+    if (area === 'chat' && R.current) await reloadChat(R.current);
+    window.dispatchEvent(new CustomEvent('dayscom-refresh', { detail: area }));
+  };
+  const commands = [
+    ...areas.map(([key,label]) => ({ key, label, group: '页面', run: () => openArea(key) })),
+    { key: 'home', label: '工作台', group: '页面', run: () => openArea('home') },
+    { key: 'users', label: '切换或创建本机用户', group: '设置', run: showUsers },
+    ...(user ? [
+      { key: 'settings', label: '模型与服务配置', group: '设置', run: showSettings },
+      { key: 'create', label: '新建会话', group: '操作', run: newConversation },
+      { key: 'workspace', label: '工作区与目录授权', group: '设置', run: () => setModal('workspace') },
+      { key: 'audit', label: '工具记录', group: '操作', run: showAudit },
+      ...state.conversations.map(c => ({ key: c.id, group: c.archived ? '归档' : '会话', label: c.title, run: () => choose(c.id) })),
+    ] : []),
+  ];
   const activeArea = areas.find(entry => entry[0] === area);
-  const ActiveIcon = activeArea[2];
+
   const approval = approvals[0];
   const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
   const usage = [...rows].reverse().find(row => row.usage)?.usage;
@@ -399,31 +434,26 @@ export default function App() {
   };
   const direct = action => (...args) => Promise.resolve(action(...args)).catch(display);
 
-  return <div className={`workbench ${rightShown ? 'workbench--inspector' : ''}`}>
+  return <div className="window-shell">
+    <TitleBar area={area} history={history} navigate={direct(history.go)} up={direct(() => jump(history.parent))}
+      refresh={refreshPage} onError={display} search={() => setModal('search')} create={direct(newConversation)} compact={compact}
+      title={area === 'chat' ? conversation?.title || 'Agent 会话' : activeArea?.[1] || '工作台'} disabled={switching || connection === 'loading'}
+      left={compact ? side : !hiddenLeft} toggleLeft={() => compact ? setSide(!side) : setHiddenLeft(!hiddenLeft)}
+      right={rightShown} toggleRight={() => setRight(!rightShown)} />
+    <div className={`workbench ${hiddenLeft && !compact ? 'hide-left' : ''} ${rightShown ? 'workbench--inspector' : ''}`}>
     {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
     <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
       videoBinding={videoBinding}
       create={direct(newConversation)} choose={id => choose(id, { focus: true }).catch(display)}
       menuAction={direct(menuAction)} user={user} openSettings={showSettings} openUsers={showUsers}
-      show={side} close={() => setSide(false)} folded={folded} setFolded={setFolded} />
+      show={side} close={() => compact ? setSide(false) : setHiddenLeft(true)} folded={folded} setFolded={setFolded} />
     <main className="main-pane">
-      <header className="main-header">
-        <div className="header-leading"><IconButton icon={Menu} label="打开会话抽屉" className="drawer-button" onClick={() => setSide(true)} />
-          <span className="header-context"><ActiveIcon size={17} />{activeArea[1]}</span>
-          {area === 'chat' && conversation && <><span className="header-slash">/</span>
-            <h2 className="header-title" title={conversation.title}>{conversation.title}</h2></>}
-        </div>
-        <div className="header-actions">
-          <IconButton icon={SquarePen} label="创建新会话" onClick={direct(newConversation)} disabled={connection !== 'ready'} />
-          <IconButton icon={PanelRight} label={rightShown ? '收起会话设置' : '会话设置'}
-            aria-expanded={rightShown} onClick={() => setRight(!rightShown)} />
-        </div>
-      </header>
       {notice && <div className="notice-holder"><ErrorNotice message={notice} onClose={() => setNotice('')} /></div>}
       {connection === 'offline' ? <div className="unavailable"><CircleAlert size={30} /><h1>本地连接已断开</h1>
         <button className="button" onClick={connect}><RefreshCw size={16} />重新连接</button></div>
         : connection === 'loading' || switching ? <div className="unavailable" role="status">正在打开工作台…</div>
-        : area === 'video' || area === 'reader' ? null : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
+        : area === 'home' ? <Home open={openArea} user={user} users={showUsers} settings={showSettings} />
+        : area === 'video' || area === 'reader' ? null : area !== 'chat' ? <div className="unavailable"><h1>{activeArea[1]}</h1>
           <p>{['reader', 'video', 'browser'].includes(area) ? '将在内容陪伴批次开放。' : '将在日常生活批次开放。'}</p>
           <button className="button" type="button" onClick={() => setArea('chat')}><ChevronLeft size={16} />返回聊天</button></div>
         : <>
@@ -479,6 +509,7 @@ export default function App() {
           setVideoBinding('');
           setVideoChat(false);
         }) } : null} />
+    {modal === 'search' && <Palette items={commands} close={() => setModal(null)} execute={direct(async item => { setModal(null); await item.run(); })} />}
     {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} switchUser={switchUser} createUser={createUser}
       close={() => setModal(null)} />}
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
@@ -506,5 +537,5 @@ export default function App() {
         await call('tool.decide', { approval_id: approval.approval_id, approved });
         setApprovals(currentItems => currentItems.filter(item => item.approval_id !== approval.approval_id));
       })} />}
-  </div>;
+  </div></div>;
 }
