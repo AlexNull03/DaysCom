@@ -513,3 +513,7 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .reminder { padding:10px 18px; flex-wrap:wrap; background:#263451; }
 .reminder strong { flex:1; }
 @media(max-width:600px) { .entry-form .field-grid { grid-template-columns:1fr; } .month-grid button { padding:3px; } .month-grid small { font-size:10px; } }
+.exchange-list { overflow:auto; max-height:40vh; overflow-wrap:anywhere; }
+.exchange-list label { display:flex; gap:10px; align-items:center; padding:8px; border-bottom:1px solid var(--line); }
+.exchange-list label:hover { background:var(--raised); }
+.exchange-list small { display:block; color:var(--muted); margin-bottom:4px; }

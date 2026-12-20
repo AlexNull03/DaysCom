@@ -382,6 +382,26 @@ try {
   await show('城市散步');
   await page.screenshot({path:path.join(evidence,'diary.png')});
   await get('聊天').click();
+  const exportPath = path.join(home,'selection.json');
+  await app.evaluate(({dialog},file) => {
+    dialog.showSaveDialog = async () => ({canceled:false,filePath:file});
+    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[file]});
+  }, exportPath);
+  await get('会话菜单 界面和工具联调').click();
+  await get('导出').click();
+  await get('清空本会话').click();
+  await page.locator('.exchange-list input').first().check();
+  await get('导出所选消息').click();
+  await show('已导出 selection.json');
+  const selection = JSON.parse(await readFile(exportPath,'utf8'));
+  assert.equal(selection.conversations[0].messages.length,1);
+  await get('导入').click();
+  await get('选择 DaysCom JSON').click();
+  await get('确认导入').click();
+  await show('已导入 1 项。');
+  await get('选择 DaysCom JSON').click();
+  await show('已导入过这份文件。');
+  await get('关闭').click();
   const cdp = await page.context().newCDPSession(page);
   for (const [width, height] of [[1440,900],[1280,720],[1024,768],[768,1024],[390,844]]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 1 });

@@ -6,6 +6,7 @@ import {
 import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
+import { Exchange } from './exchange';
 import Composer from './composer';
 import { Calendar, Diary, Reminders } from './planner';
 import BrowserPane from './browser';
@@ -79,6 +80,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [approvals, setApprovals] = useState([]);
   const [audit, setAudit] = useState([]);
+  const [exportId,setExportId] = useState(null);
   const [rename, setRename] = useState(null);
   const [away, setAway] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -168,7 +170,7 @@ export default function App() {
   async function choose(id, { save = true, focus = false } = {}) {
     const seq = ++R.switchId;
     if (save) await persistDraft();
-    const data = await call('conversation.messages', { id });
+    const data = await call('conversation.messages', { id, activate:true });
     if (seq !== R.switchId) return;
     R.current = id;
     R.follow = true;
@@ -290,7 +292,7 @@ export default function App() {
       setArea('chat');
       setSide(false);
       setRight(null);
-      const last = next.conversations.find(item => !item.archived);
+      const last = next.conversations.find(item => item.id === next.last_conversation && !item.archived) ?? next.conversations.find(item => !item.archived);
       if (last) await choose(last.id, { save: false });
     } finally { setSwitching(false); }
   }
@@ -338,6 +340,7 @@ export default function App() {
   }
 
   async function menuAction(action, row) {
+    if (action === 'export') { setExportId(row.id);setModal('exchange');return; }
     if (action === 'rename') { setRename(row); setModal('rename'); return; }
     if (action === 'delete' && !await window.desktop.confirm('删除会话', `删除「${row.title}」？`,
       '此操作不可撤销。该会话中的消息、草稿和仍在进行的回复会被移除。')) return;
@@ -456,6 +459,7 @@ export default function App() {
       { key: 'settings', label: '模型与服务配置', group: '设置', run: showSettings },
       { key: 'create', label: '新建会话', group: '操作', run: newConversation },
       { key: 'workspace', label: '工作区与目录授权', group: '设置', run: () => setModal('workspace') },
+      { key: 'exchange', label: '数据导入与导出',group:'操作',run:()=>{setExportId(current);setModal('exchange');} },
       { key: 'audit', label: '工具记录', group: '操作', run: showAudit },
       ...state.conversations.map(c => ({ key: c.id, group: c.archived ? '归档' : '会话', label: c.title, run: () => choose(c.id) })),
     ] : []),
@@ -555,7 +559,7 @@ export default function App() {
       </nav>
     </main>
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
-    <RightPanel shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
+    <RightPanel exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
       openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
       scene={localScene ? {kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
@@ -577,6 +581,7 @@ export default function App() {
       close={() => setModal(null)} />}
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
+    {modal === 'exchange' && <Exchange initial={exportId} state={state} call={call} refresh={refresh} close={()=>setModal(null)}/>}
     {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}
     {modal === 'scene-binding' && localScene && <Modal title={`选择${activeArea[1]}会话`} onClose={() => setModal(null)}>
       <div className="video-binding-list">{state.conversations.filter(item => !item.archived).map(item =>

@@ -26,7 +26,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'dayscom-media', privileges: { s
 if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.env.DAYSCOM_DATA_DIR));
 
 const methods = new Set([
-  'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
+  'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models',
@@ -104,6 +104,7 @@ async function openWindow() {
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'r') event.preventDefault();
   });
+  require('./exchange.cjs').registerExchange(window, verify, () => bridge, () => profileEpoch);
   await window.loadFile(index);
 }
 

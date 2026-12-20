@@ -8,6 +8,7 @@ from .errors import Failure, result
 from .providers import (EFFORTS, PROTOCOLS, TEMPLATES, base_url, client_for, model_view, remote_error,
                         validate_text, vault_delete, vault_write)
 from .planner import Planner
+from .exchange import Exchange
 from .storage import Storage, identifier, now
 from .tools import WRITES, ToolContext, ToolExecution, build_tools
 from .workspace import preview, workspace_root
@@ -22,6 +23,7 @@ INSTRUCTIONS = """你是 DaysCom，和用户平等交流。先判断对方在分
 
 UNAUTHORIZED = {"hello", "profile.list", "profile.create", "profile.activate"}
 METHODS = {name: name.replace(".", "_") for name in (
+    "exchange.preview", "exchange.inspect", "exchange.import", "exchange.save",
     "planner.permission", "calendar.query", "calendar.change", "calendar.due", "calendar.dismiss", "diary.query", "diary.change",
     *UNAUTHORIZED, "state", "conversation.new", "conversation.messages", "conversation.draft",
     "conversation.rename", "conversation.archive", "conversation.delete", "provider.save", "provider.models",
@@ -30,7 +32,7 @@ METHODS = {name: name.replace(".", "_") for name in (
 )}
 
 
-class Application(Planner):
+class Application(Planner, Exchange):
     def __init__(self, home, broadcast, credential_dialog):
         self.storage = Storage(home)
         self.broadcast = broadcast
@@ -111,7 +113,7 @@ class Application(Planner):
         rights = {key:self.storage.pref(key) == 'on' for key in ('calendar.read','calendar.write','diary.read','diary.write')}
         return {**self.hello({}), 'rights':rights, "providers": providers, "models": models,
                 "conversations": self.storage.rows("SELECT id,title,archived,updated FROM conversation ORDER BY updated DESC LIMIT 2000"),
-                "selected_model": self.storage.pref("model"), "workspace": self.storage.pref("workspace"),
+                "last_conversation": self.storage.pref("last_conversation"), "selected_model": self.storage.pref("model"), "workspace": self.storage.pref("workspace"),
                 "runs": [{"id": run_id, "conversation_id": conv_id} for run_id, (_, conv_id) in self.runs.items()]}
 
     def conversation(self, params):
@@ -127,6 +129,8 @@ class Application(Planner):
 
     def conversation_messages(self, params):
         conv = self.conversation(params)
+        if params.get("activate") is True:
+            self.storage.pref("last_conversation",conv["id"])
         before = params.get("before", 2**31)
         if type(before) is not int or before < 1:
             raise TypeError()

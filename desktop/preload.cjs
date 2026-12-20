@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('desktop', {
   chooseWorkspace: (epoch) => ipcRenderer.invoke('dayscom:workspace', epoch),
   confirm: (title, message, detail) => ipcRenderer.invoke('dayscom:confirm', title, message, detail),
   browser: (method, params, epoch) => ipcRenderer.invoke('dayscom:browser', method, params, epoch),
+  exchange: (method, params, epoch) => ipcRenderer.invoke('dayscom:exchange', method, params, epoch),
   windowAction: action => ipcRenderer.invoke('dayscom:window', action),
   closeReady: (ready) => ipcRenderer.invoke('dayscom:close-ready', ready),
   video: (operation, params, epoch) => ipcRenderer.invoke('dayscom:video', operation, params, epoch),
