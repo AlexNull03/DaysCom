@@ -78,7 +78,7 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
       onPointerUp={event => {
         if (['ink','move'].includes(action) && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('up', page, point(event));
       }} onPointerCancel={() => pointer('cancel', page)}>
-      {things.map(item => item.type === 'ink' ?
+      {things.filter(item=>item.type!=='ocr').map(item => item.type === 'ink' ?
         <polyline key={item.id} data-mark={item.id} points={item.points.map(([x, y]) =>
           `${x * dimensions.width},${y * dimensions.height}`).join(' ')} fill="none" stroke={item.color}
           strokeWidth={item.width} strokeLinecap="round" strokeLinejoin="round" /> :
@@ -116,8 +116,9 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       if (!pdf || !asset) throw new Error('请先打开可读的文档。');
       const current = await pdf.getPage(page);
       const content = await current.getTextContent();
-      return { id:asset.id, page, text:content.items.map(item=>item.str).join(' ').slice(0,12000),
-        annotations:layer.filter(m=>m.page===page).slice(0,100).map(({src,...item}) => item.type==='ink' ? {type:'ink',color:item.color,points:item.points.slice(0,3)} : item) };
+      const recognized=layer.find(item=>item.type==='ocr' && item.page===page);
+      return { id:asset.id, page, text:(recognized?recognized.words.map(word=>word.text).join(' '):content.items.map(item=>item.str).join(' ')).slice(0,12000),
+        annotations:layer.filter(m=>m.page===page && m.type!=='ocr').slice(0,100).map(({src,...item}) => item.type==='ink' ? {type:'ink',color:item.color,points:item.points.slice(0,3)} : item) };
     };
     return () => { reference.current = null; };
   },[asset,pdf,page,layer]);
@@ -250,6 +251,25 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       apply([...layer,mark]);select(mark.id);setAction('move');
     });
   }
+  async function recognize() {
+    await work('正在本机识别当前页…',async()=>{
+      const current = await pdf.getPage(page);
+      const text = await current.getTextContent();
+      if (text.items.some(item=>item.str?.trim())) throw new Error('当前页已有文字层，可直接使用。');
+      const canvas=document.createElement('canvas');
+      const box=current.getViewport({scale:1});
+      const viewport=current.getViewport({scale:Math.min(3,2400/Math.max(box.width,box.height))});
+      canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+      await current.render({canvas,canvasContext:canvas.getContext('2d'),viewport}).promise;
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      const words=await call('ocr',{id:asset.id,bytes:new Uint8Array(await blob.arrayBuffer())});
+      if(!words?.length) throw new Error('这一页未识别到文字，请检查语言包和扫描清晰度。');
+      const next=[...layer.filter(item=>item.type!=='ocr'||item.page!==page),{type:'ocr',id:crypto.randomUUID(),page,color,words}];
+      if(new Blob([JSON.stringify(next)]).size>1000000) throw new Error('识别层超出存储上限，请分批导出。');
+      apply(next);setNotice('已生成本页文字层，导出 PDF 后可搜索和复制。');
+    });
+  }
+  const recognized=layer.find(item=>item.type==='ocr' && item.page===page);
   const selectedMark=layer.find(m=>m.id===selected && m.page===page);
   function resize(scale) {
     const m=selectedMark;
@@ -287,6 +307,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       <div className="reader-tools" aria-label="批注控件">
         {actions.map(([key, label, Icon]) => <button className="button button--small" aria-pressed={key === action}
           key={key} type="button" onClick={() => setAction(key)}>{Icon && <Icon size={14} />}{label}</button>)}
+        <button className="button button--small" title="在 Windows 本机识别扫描页" disabled={!!busy || !!recognized} onClick={recognize}>识别本页文字</button>
         <input type="file" hidden accept="image/png,image/jpeg,image/webp" ref={file} onChange={e=>{insertImage(e.target.files[0]);e.target.value='';}}/>
         <button className="button button--small" onClick={()=>file.current.click()}><ImagePlus size={14}/>插入图片</button>
         {action==='move' && selectedMark && <><button className="button button--small" onClick={()=>resize(1.15)}>放大对象</button>
@@ -312,6 +333,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
         })}><Download size={15} />导出带批注的 PDF</button>
         {dirty && <small className="muted">批注未保存</small>}
       </div>
+      {recognized && <details className="ocr-text"><summary>查看识别结果 · 第 {page} 页</summary><p>{recognized.words.map(w=>w.text).join(' ')}</p></details>}
       <div className="pdf-scroll" ref={scroller}>
         {pages.map(number => <Page key={`${asset.id}/${continuous}/${number}/${refreshKey}`} doc={pdf} page={number} zoom={zoom}
           marks={layer.filter(mark => mark.page === number)} draft={draft} action={action} pointer={pointer}

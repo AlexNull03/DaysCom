@@ -1,4 +1,6 @@
 const { randomUUID, createHash } = require('node:crypto');
+const { promisify } = require('node:util');
+const runLocal = promisify(require('node:child_process').execFile);
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -7,7 +9,7 @@ const path = require('node:path');
 const LIMIT = 20 * 1024 * 1024;
 const MAX_LAYER = 1_000_000;
 const COLOURS = ['#da4644', '#4864c9', '#e5a62b', '#1e8762', '#25283b'];
-const TYPES = new Set(['ink','text','image']);
+const TYPES = new Set(['ink','text','image','ocr']);
 
 function validateLayer(layer) {
   if (!Array.isArray(layer) || layer.length > 1500 || Buffer.byteLength(JSON.stringify(layer)) > MAX_LAYER) {
@@ -26,6 +28,10 @@ function validateLayer(layer) {
         !number(item.width, 1, 12) || item.points.some(point =>
           !Array.isArray(point) || point.length !== 2 || !point.every(coordinate)))) {
       throw new Error('有笔画超出页面范围。');
+    }
+    if (item.type === 'ocr' && (!Array.isArray(item.words) || item.words.length>10000 || item.words.some(word =>
+        ![word.x,word.y,word.w,word.h].every(coordinate) || typeof word.text!=='string' || word.text.length>512))) {
+      throw new Error('识别结果不符合页面范围。');
     }
     if (item.type === 'image' && (!coordinate(item.x) || !coordinate(item.y) || !coordinate(item.w) || !coordinate(item.h) ||
         !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(item.src))) throw new Error('批注图片无效。');
@@ -136,6 +142,23 @@ class Reader {
   close() {
     this.generation += 1;
     this.item = null;
+  }
+
+  async recognize(item, bytes) {
+    if (process.platform !== 'win32') throw new Error('需要 Windows 本机文字识别组件。');
+    if (!(bytes instanceof Uint8Array) || bytes.length > 16*1024*1024) throw new Error('页面过大，请缩小后重试。');
+    const source = path.join(item.folder, randomUUID()+'.png');
+    await fs.mkdir(item.folder,{recursive:true});
+    try {
+      await fs.writeFile(source,bytes,{flag:'wx'});
+      const shell = path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+      const {stdout} = await runLocal(shell,['-NoProfile','-NonInteractive','-File',path.join(__dirname,'ocr.ps1'),'-ImagePath',source],
+        { windowsHide:true,timeout:30000,maxBuffer:1000000,encoding:'utf8' });
+      if (item !== this.item) throw new Error('文档已更换。');
+      return JSON.parse(stdout.trim());
+    } catch {
+      throw new Error('本地识别失败，请检查 Windows 语言包和脚本执行权限。');
+    } finally { await fs.rm(source,{force:true}).catch(()=>{}); }
   }
 
   async save(item, layer) {

@@ -204,6 +204,7 @@ if (!app.requestSingleInstanceLock()) {
         } else {
           const item = reader.get(params.id, epoch);
           if (operation === 'close') { reader.close(); await bridge.send('reader.revoke',{id:item.id},epoch); }
+          else if (operation === 'ocr') data = await reader.recognize(item,params.bytes);
           else if (operation === 'save') data = await reader.save(item, params.layer);
           else if (operation === 'export') {
             const target = await dialog.showSaveDialog(window, {

@@ -328,6 +328,19 @@ try {
   await get('打开文档').click();
   await page.getByLabel('PDF 第 1 页',{exact:true}).waitFor();
   await get('关闭文档').click();
+  await show('阅读文档与图片');
+  await app.evaluate(({dialog},[file,out])=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    dialog.showSaveDialog=async()=>({canceled:false,filePath:out});
+  },[path.join(home,'scan.png'),path.join(home,'ocr.pdf')]);
+  await get('打开文档').click();
+  await get('识别本页文字').click();
+  await show('已生成本页文字层，导出 PDF 后可搜索和复制。');
+  await get('导出带批注的 PDF').click();
+  await show('已导出 ocr.pdf');
+  await execute(python,[path.join(root,'tests','seed_desktop.py'),'read-ocr',home],{env});
+  await get('关闭文档').click();
+  await show('阅读文档与图片');
 
   await get('聊天').click();
   await input.fill('保留的草稿');

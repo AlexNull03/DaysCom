@@ -49,6 +49,18 @@ def merge(data, edits, output):
                     for x, y in entry["points"][1:]:
                         line.lineTo(x * width, (1 - y) * height)
                     canvas.drawPath(line)
+                elif entry["type"] == "ocr":
+                    for word in entry['words']:
+                        size=max(1,word['h']*height*.88)
+                        line=canvas.beginText(word['x']*width,(1-word['y']-word['h']*.9)*height)
+                        line.setFont('STSong-Light',size)
+                        line.setTextRenderMode(3)
+                        natural=pdfmetrics.stringWidth(word['text'],'STSong-Light',size)
+                        if natural>0:
+                            line.setHorizScale(100*word['w']*width/natural)
+                        line.textOut(word['text'])
+                        canvas.drawText(line)
+                    canvas.setFillColor(ink)
                 elif entry["type"] == "image":
                     image = ImageReader(io.BytesIO(base64.b64decode(entry["src"].split(",", 1)[1], validate=True)))
                     canvas.drawImage(image, entry["x"] * width, (1-entry["y"]-entry["h"]) * height,

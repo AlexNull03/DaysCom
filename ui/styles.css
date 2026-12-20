@@ -522,3 +522,4 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .memory-row { margin-bottom:12px; padding:10px; display:grid; gap:8px; border:1px solid #343c54; border-radius:10px; overflow-wrap:anywhere; }
 .memory-row summary,.memory-row small { color:var(--muted); }
 .memory-row textarea { width:100%; resize:vertical; }
+.ocr-text { max-height:140px; overflow:auto; font-size:13px; line-height:1.6; color:var(--type-accent); }
