@@ -139,6 +139,14 @@ class Reader {
     return this.item;
   }
 
+  async snapshot(item) {
+    const sample = await readPdf(item.file);
+    if (item !== this.item || createHash('sha256').update(sample).digest('hex') !== item.digest) {
+      throw new Error('当前文档已更换，请重新打开后再发送。');
+    }
+    return sample;
+  }
+
   close() {
     this.generation += 1;
     this.item = null;

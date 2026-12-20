@@ -68,7 +68,8 @@ class Browser {
   }
 
   snapshot() {
-    return { current: this.id, control: this.control.state, read: this.control.read, settings: this.settings,
+    return { current: this.id, control: this.control.state, read: this.control.read,
+      aiActive: Boolean(this.control.runId), settings: this.settings,
       tabs: [...this.tabs.values()].map(({ id, view, error, url }) => {
         const wc = view.webContents;
         return { id, title: wc.getTitle() || url || '新标签页', url, error, loading: wc.isLoading(),
@@ -110,7 +111,8 @@ class Browser {
       if (!active() || !safeURL(url)) return;
       if (tab.url && this.id === id) {
         if (new URL(tab.url).origin !== new URL(url).origin) this.control.change('stop');
-        else this.control.generation++;
+        // Same-origin user navigation invalidates any queued action.
+        else if (!this.control.runId) this.control.generation++;
       }
       tab.error = null; tab.url = url;
       wc.setZoomFactor(Number(this.settings.zoom) / 100);

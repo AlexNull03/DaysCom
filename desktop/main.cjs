@@ -1,5 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require('electron');
 const { existsSync } = require('node:fs');
+const { stat, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Bridge } = require('./bridge.cjs');
@@ -18,6 +20,10 @@ let profileId = null;
 let removingProfile = false;
 let reader;
 let browser;
+let floatingChat;
+let floatingState;
+const mediaFiles = new Map();
+const activeMedia = new Set();
 const video = new VideoSource({
   probe: path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe'),
   encode: path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe'),
@@ -34,7 +40,7 @@ const methods = new Set([
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'profile.rename', 'profile.delete', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models', 'provider.delete',
-  'model.save', 'model.select', 'model.purpose', 'model.quick', 'chat.send', 'chat.stop', 'chat.retry',
+  'model.save', 'model.select', 'model.purpose', 'model.quick', 'model.delete', 'chat.send', 'chat.stop', 'chat.retry',
   'tool.decide', 'tool.audit', 'workspace.action', 'workspace.clear',
 ]);
 
@@ -46,14 +52,107 @@ function verify(event) {
 }
 
 function notify(value) {
+  if (value.event === 'media.request') {
+    const owner = bridge;
+    activeMedia.add(value.trace);
+    prepareMedia(value).then(async data => {
+      if (!activeMedia.has(value.trace)) return;
+      await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
+    }).catch(() => owner.send('media.complete', {
+      trace: value.trace, error: '媒体已更换、未授权或超出此接口的大小限制。请缩短片段后重试。',
+    }, value.epoch).catch(() => {}));
+    return;
+  }
+  if (value.event === 'media.release') {
+    activeMedia.delete(value.trace);
+    const folder = mediaFiles.get(value.trace);
+    mediaFiles.delete(value.trace);
+    if (folder) void rm(folder, { recursive: true, force: true }).catch(() => {});
+    return;
+  }
+  if (value.event === 'chat.finished' && browser && value.epoch === profileEpoch) browser.control.finish(value.run_id);
   if (value.event === 'browser.action') {
     const owner = bridge;
     const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
     if (!browser || value.epoch !== profileEpoch) { reply({ failed: true }); return; }
-    browser.control.run(value).then(data => reply({ data })).catch(() => reply({ failed: true }));
+    browser.control.run(value).then(data => reply({ data })).catch(error => reply({ failed: true, reason: error.message }));
     return;
   }
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
+}
+
+async function prepareMedia({ trace, epoch, source, id, start, end }) {
+  if (epoch !== profileEpoch) throw new Error('Profile changed');
+  const item = source === 'video' ? video.get(id, epoch) : reader.get(id, epoch);
+  if (source === 'reader') {
+    const sample = await reader.snapshot(item);
+    if (sample.length > 16 * 1024 * 1024) throw new Error('PDF too large');
+    const folder = await mkdtemp(path.join(tmpdir(), 'dayscom-agent-pdf-'));
+    try {
+      const file = path.join(folder, 'document.pdf');
+      await writeFile(file, sample, { flag: 'wx' });
+      if (!activeMedia.has(trace) || epoch !== profileEpoch || reader.get(id, epoch) !== item) throw new Error('Document changed');
+      mediaFiles.set(trace, folder);
+      return { path: file, name: item.name };
+    } catch (error) {
+      await rm(folder, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  }
+  if (source === 'video') {
+    if (video.grant !== id) throw new Error('Video grant expired');
+    if (start !== null) {
+      const folder = await mkdtemp(path.join(tmpdir(), 'dayscom-agent-video-'));
+      if (!activeMedia.has(trace)) { await rm(folder, { recursive: true, force: true }); return null; }
+      // FFmpeg may still have a handle during cancellation.
+      try {
+        const destination = path.join(folder, 'clip.mp4');
+        const info = await video.export({ id, kind: 'clip', start, end }, epoch, destination);
+        if (!activeMedia.has(trace) || video.grant !== id || epoch !== profileEpoch ||
+            (await stat(destination)).size > 16 * 1024 * 1024) throw new Error('Clip unavailable');
+        mediaFiles.set(trace, folder);
+        return { path: destination, name: 'clip.mp4', start_ms: start, end_ms: start + info.duration };
+      } catch (error) {
+        await rm(folder, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+    }
+    await video.unchanged(item);
+    if (!['.mp4', '.webm'].includes(path.extname(item.file).toLowerCase())) throw new Error('Clip required');
+  }
+  if ((await stat(item.file)).size > 16 * 1024 * 1024) throw new Error('File too large');
+  return { path: item.file, name: item.name,
+    ...(source === 'video' ? { start_ms: 0, end_ms: item.duration } : {}) };
+}
+
+function updateFloatingChat(data) {
+  floatingState = data;
+  if (!data) {
+    if (floatingChat && !floatingChat.isDestroyed()) floatingChat.destroy();
+    floatingChat = null;
+    return;
+  }
+  if (!floatingChat || floatingChat.isDestroyed()) {
+    const child = new BrowserWindow({
+      parent: window, width: 475, height: 490, minWidth: 340, minHeight: 265, show: false,
+      title: 'DaysCom 网页对话', autoHideMenuBar: true, backgroundColor: '#171b29',
+      webPreferences: { preload: path.join(__dirname, 'floating-preload.cjs'), nodeIntegration: false,
+        contextIsolation: true, sandbox: true, webSecurity: true },
+    });
+    child.removeMenu();
+    floatingChat = child;
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.webContents.on('will-navigate', event => event.preventDefault());
+    child.once('ready-to-show', () => { if (floatingChat === child) child.show(); });
+    child.on('close', event => {
+      if (closeAllowed || floatingChat !== child) return;
+      event.preventDefault();
+      notify({ event: 'floating.action', action: 'close', epoch: profileEpoch });
+    });
+    child.loadFile(index, { query: { floating: '1' } }).catch(() => child.destroy());
+  } else {
+    floatingChat.webContents.send('dayscom:floating-state', floatingState);
+  }
 }
 
 function trustedFullscreen(contents, permission, details) {
@@ -121,6 +220,21 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    ipcMain.handle('dayscom:floating', (event, action, data) => {
+      if (action === 'update') {
+        verify(event);
+        if (data === null || (profileEpoch && data.epoch === profileEpoch)) updateFloatingChat(data);
+        return null;
+      }
+      if (!floatingChat || event.sender !== floatingChat.webContents ||
+          event.senderFrame !== floatingChat.webContents.mainFrame || event.senderFrame.url !== trustedUrl + '?floating=1') return null;
+      if (action === 'state') return floatingState;
+      if (['draft','send','stop','main','close','online'].includes(action) && floatingState) {
+        notify({ event: 'floating.action', epoch: profileEpoch, action,
+          body: typeof data === 'string' ? data.slice(0, 20000) : undefined, conversation_id: floatingState.conversationId });
+      }
+      return null;
+    });
     ipcMain.handle('dayscom:window', (event, action) => {
       verify(event);
       if (action === 'minimize') window.minimize();
@@ -142,9 +256,9 @@ if (!app.requestSingleInstanceLock()) {
       }
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
       if (method === 'chat.send' || method === 'chat.retry') {
-        const context = method === 'chat.send' && params.video ? video.snapshot(params.video, epoch) : null;
-        const reading = method === 'chat.send' && params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
-        const web = method === 'chat.send' && params.web && browser?.view ? browser.control.grant() : null;
+        const context = params.video ? video.snapshot(params.video, epoch) : null;
+        const reading = params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
+        const web = params.web && browser?.view ? browser.control.grant() : null;
         return bridge.send(method, { ...params, video: context, web, reading }, epoch);
       }
       const deletingActive = method === 'profile.delete' && params.id === profileId && epoch === profileEpoch && params.confirmed === true;
@@ -162,6 +276,7 @@ if (!app.requestSingleInstanceLock()) {
       if ((method === 'profile.activate' || method === 'profile.delete') && result.ok && result.data.epoch !== profileEpoch) {
         video.close();
         reader.close();
+        updateFloatingChat(null);
         profileEpoch = result.data.epoch;
         profileId = result.data.profile;
         browser?.dispose();
@@ -181,17 +296,14 @@ if (!app.requestSingleInstanceLock()) {
 
     ipcMain.handle('dayscom:media-task', async (event, params, epoch) => {
       verify(event);
-      const formats = {image:['png','jpg','jpeg','webp'],video:['mp4','webm'],file:['pdf'],speech:['mp3'],
-        audio:['mp3','wav'],transcribe:['mp3','wav','m4a','ogg','webm']};
+      const formats = {image:['png','jpg','jpeg','webp'],video:['mp4','webm'],file:['pdf']};
       if (!profileEpoch || profileEpoch !== epoch || !Object.hasOwn(formats,params.kind)) return {ok:true,data:null};
-      const output = params.kind === 'speech';
       const filters=[{name:'媒体文件',extensions:formats[params.kind]}];
-      const choice = output ? await dialog.showSaveDialog(window,{filters,defaultPath:'DaysCom.mp3'}) :
-        await dialog.showOpenDialog(window,{filters,properties:['openFile']});
+      const choice = await dialog.showOpenDialog(window,{filters,properties:['openFile']});
       if (choice.canceled || epoch !== profileEpoch) return {ok:true,data:null};
-      const file = output ? choice.filePath : choice.filePaths[0];
+      const file = choice.filePaths[0];
       const answer = await dialog.showMessageBox(window,{type:'question', buttons:['取消','同意发送'],defaultId:0,cancelId:0,
-        message:output ? '把文字发送给语音合成服务？' : `发送完整文件「${path.basename(file)}」？`,
+        message:`发送完整文件「${path.basename(file)}」？`,
         detail:`目标服务 ${params.endpoint}\n可能产生供应商费用。`});
       if (answer.response !== 1 || epoch !== profileEpoch) return {ok:true,data:null};
       return bridge.send('extensions.media',{...params,path:file},epoch);
@@ -336,6 +448,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('will-quit', () => {
+    activeMedia.clear();
+    for (const folder of mediaFiles.values()) void rm(folder, { recursive: true, force: true }).catch(() => {});
+    mediaFiles.clear();
     video.close();
     reader?.close();
     bridge?.close();

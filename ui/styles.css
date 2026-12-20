@@ -279,7 +279,8 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .audit-list li strong { overflow-wrap: anywhere; }
 .audit-list small { grid-row: 2; color: var(--muted); }
 
-.binding-label { color: #c1caff; text-shadow: 0 0 8px #889bffb0; white-space: nowrap; }
+.binding-label { color:#d4ddff; border:1px solid #8299ed82; background:#718bd21f; border-radius:6px;
+  padding:1px 4px; margin:0 1px; font-size:11px; white-space:nowrap; flex:none; box-shadow:0 0 7px #869afa24; }
 .video-pane { flex: 1; min-height: 0; overflow: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 9px; }
 .video-pane[hidden] { display: none; }
 .video-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -467,12 +468,15 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .web-record small { display:block; margin-top:5px; color:var(--muted); overflow-wrap:anywhere; }
 .web-record form { gap:6px; flex:1 1 160px; }
 .web-record input { width:0; flex:1; }
-.web-control { display:flex; gap:5px; align-items:center; flex-wrap:wrap; padding:4px; }
-.web-control strong { color:var(--accent); font-size:13px; margin-right:auto; }
-.web-active { box-shadow:0 0 0 2px #97afff,0 0 13px #647cff99; margin:5px; }
-.web-chat-dock { position:relative; height:min(31%,230px); margin:0 12px 8px; }
-.web-chat-dock .video-chat { inset:0!important; width:100%; height:100%; }
-.web-chat-dock:has(.video-chat--small) { height:90px; }
+.browser-ai-active { outline:2px solid #8bafff; outline-offset:-3px; box-shadow:inset 0 0 22px #647cffbb; }
+.web-control-layer { display:flex; align-items:center; justify-content:center; flex:none; min-height:30px; }
+.web-control { display:flex; gap:5px; align-items:center; justify-content:center; flex-wrap:wrap; padding:2px 6px;
+  border-radius:9px; border:1px solid #7998f2; background:#273255; box-shadow:0 3px 14px #747aff66; }
+.web-control strong { color:var(--accent); font-size:12px; padding:3px 5px; }
+.web-control .button { font-size:11px; padding:3px 5px; min-height:25px; }
+.web-active { box-shadow:0 0 0 2px #a7baff,0 0 19px #7187ffcc; margin:4px; }
+.web-library-button { background:transparent; border:0; display:flex; gap:4px; align-items:center; padding:5px; white-space:nowrap; font-size:12px; }
+.web-tab { max-width:135px; }
 .planner { flex:1; min-height:0; min-width:0; overflow:auto; padding:clamp(14px,3vw,42px); width:min(1050px,100%); margin:0 auto; }
 .planner-heading,.date-toolbar,.date-actions,.segments,.weekday-picker,.event-row,.date-group h3,.journal-entry header,.reminder { display:flex; align-items:center; gap:8px; }
 .planner-heading,.date-toolbar,.date-group h3 { justify-content:space-between; flex-wrap:wrap; }
@@ -547,9 +551,22 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
   .browser-pane { overflow:auto; }
   .web-surface { min-height:135px; }
   .web-tools form { min-width:110px; }
-  .web-chat-dock { min-height:130px; }
   .video-chat { max-height:calc(100% - 60px); }
-  .web-chat-dock .video-chat { max-height:100%; }
   .dialog-body { padding:12px; }
   .settings-fields .check-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+.floating-chat { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100vh; background:var(--background,#141826); }
+.floating-chat > header,.floating-chat > form { display:flex; align-items:center; gap:9px; padding:10px 14px; background:var(--surface,#202437); }
+.floating-chat > header strong,.floating-chat textarea { flex:1; min-width:0; }
+.floating-chat textarea { resize:vertical; max-height:130px; }
+.floating-messages { overflow:auto; padding:10px 16px; }
+.floating-messages article { padding:10px 0; border-bottom:1px solid var(--line); }
+.message-step { margin:5px 0 9px; padding:6px 10px; border-left:2px solid #7286ba; border-radius:4px; background:#8299ed14; }
+.message-step summary { cursor:pointer; color:var(--muted); }
+.message-step summary small { margin-left:8px; }
+.message-step p { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 2px; }
+.message-text > :first-child { margin-top:0; }
+.message-text > :last-child { margin-bottom:0; }
+.message-text pre { max-width:100%; overflow:auto; white-space:pre; }
+.message-source { color:var(--accent); }
+button[aria-pressed=true].icon-button { color:#aec7ff; background:#82a1ff25; }

@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownRight, ArrowUp, ArrowUpRight, Film, FolderOpen, Maximize, Minimize, Minus, Pause, Play, Scissors,
-  Image, Volume2, VolumeX, X,
+  Globe2, Image, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
+import { MessageBody } from './message-body';
 
 export function formatTime(ms) {
   if (!Number.isFinite(ms)) return '—';
@@ -222,7 +223,7 @@ function boundPosition(x, y, width, height, area) {
   return [snap(x, maxX), snap(y, maxY)];
 }
 
-export function VideoChat({ scene = '视频', name, rows, draft, update, submit, run, stop, close, main }) {
+export function VideoChat({ scene = '视频', name, rows, draft, update, submit, run, stop, close, main, online, setOnline }) {
   const [small, setSmall] = useState(false);
   const [point, setPoint] = useState(null);
   const panel = useRef(null);
@@ -266,11 +267,13 @@ export function VideoChat({ scene = '视频', name, rows, draft, update, submit,
       {!rows.length && <p className="muted">{scene === '视频' ? '可以问 DaysCom 当前播放时间。' : '发送问题以开始对话。'}</p>}
       {rows.map(row => <div key={row.id} className="video-chat-row">
         <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>
-        <p>{row.body || (row.status === 'streaming' ? '正在回复…' : row.error?.message || '回复已中断')}</p>
+        <MessageBody row={row} />
+        {!row.body && <p>{row.status === 'streaming' ? '正在回复…' : row.error?.message || ''}</p>}
       </div>)}
     </div>}
     <form className="video-chat-input" onSubmit={e => { e.preventDefault(); if (draft.trim() && !run) submit(); }}>
       {small && <IconButton icon={ArrowDownRight} label={`展开${scene}对话`} onClick={() => setSmall(false)} />}
+      {setOnline && <IconButton icon={Globe2} label="联网搜索" aria-pressed={online} onClick={() => setOnline(!online)} />}
       <input value={draft} onChange={e => update(e.target.value)} aria-label={`${scene}对话消息`} placeholder="给 DaysCom 写消息…" maxLength="20000"
         onKeyDown={e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
       {run ? <button type="button" className="button button--small" onClick={stop}>停止</button> :

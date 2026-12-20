@@ -12,19 +12,20 @@ from .providers import validate_text, vault_delete
 
 PURPOSES = {
     "search": "联网搜索", "image": "图片理解", "file": "原生文件理解",
-    "video": "视频理解", "audio": "原生音频理解", "transcribe": "语音转写", "speech": "语音生成",
+    "video": "视频理解",
 }
 
 
-def transport_supports(kind, provider):
+def transport_supports(kind, provider, model_code=""):
     host = urlsplit(provider["base_url"]).hostname or ""
     protocol = provider["protocol"]
     bailian = host in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com") or host.endswith(".maas.aliyuncs.com")
     if kind == "search":
-        return protocol == "responses" or bailian or host == "openrouter.ai"
+        return protocol == "responses" or (protocol == "chat_completions" and (bailian or host == "openrouter.ai"))
     if kind == "file":
-        return protocol == "responses" or host == "openrouter.ai"
-    if kind in ("video", "audio"):
+        return protocol == "responses" or (protocol == "chat_completions" and (
+            host == "openrouter.ai" or (host == "dashscope.aliyuncs.com" and model_code.casefold() in ("qwen-long", "qwen-doc-turbo"))))
+    if kind == "video":
         return protocol == "chat_completions"
     return kind in PURPOSES
 
@@ -133,6 +134,21 @@ class Configuration:
                 raise LookupError()
         return True
 
+    def model_delete(self, params):
+        if params.get("confirmed") is not True:
+            raise Failure("APPROVAL_REQUIRED", "请先确认删除模型。")
+        if self.runs or self.background or self.provider_requests:
+            raise Failure("RUN_BUSY", "请等待正在运行的任务结束。", retryable=True)
+        model = self.storage.one("SELECT id FROM model WHERE id=?", params["id"])
+        model_id = model["id"]
+        with self.storage.db as db:
+            db.execute("DELETE FROM model WHERE id=?", (model_id,))
+            db.execute("DELETE FROM preference WHERE key IN ('model','chat_active_model') AND value=?", (model_id,))
+            for plan in self.storage.rows("SELECT kind,options FROM proactive"):
+                if json.loads(plan["options"]).get("model") == model_id:
+                    db.execute("DELETE FROM proactive WHERE kind=?", (plan["kind"],))
+        return {"id": model_id}
+
     def model_purpose(self, params):
         kind, model_id = params["kind"], params.get("id")
         if kind not in PURPOSES and kind != "chat":
@@ -141,7 +157,7 @@ class Configuration:
             model = self.storage.one("SELECT * FROM model WHERE id=?", model_id)
             provider = self.storage.one("SELECT * FROM provider WHERE id=?", model["provider_id"])
             if kind != "chat":
-                if not transport_supports(kind, provider):
+                if not transport_supports(kind, provider, model["remote_id"]):
                     raise Failure("PROTOCOL_UNSUPPORTED", "当前供应商的接口尚未接入这项用途。")
                 if kind not in self.capabilities(model_id) and params.get("declared") is not True:
                     raise Failure("CAPABILITY_UNVERIFIED", "请先确认该模型支持这项用途。")
@@ -168,6 +184,6 @@ class Configuration:
         provider = self.storage.one("SELECT * FROM provider WHERE id=?", model["provider_id"])
         if kind not in self.capabilities(model_id):
             raise Failure("CAPABILITY_UNVERIFIED", "模型能力已变更，请在设置 → 模型与用途中重新选择。")
-        if not transport_supports(kind, provider):
+        if not transport_supports(kind, provider, model["remote_id"]):
             raise Failure("PROTOCOL_UNSUPPORTED", "当前供应商的接口尚未接入这项用途。")
         return model, provider

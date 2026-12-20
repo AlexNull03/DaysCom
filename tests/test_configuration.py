@@ -3,12 +3,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from dayscom.application import Application
 from dayscom.configuration import PURPOSES
 from dayscom.errors import Failure
-from dayscom.tools import ToolContext
+from dayscom.tools import ToolContext, build_tools
 
 
 class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
@@ -94,6 +95,49 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Failure) as problem:
             self.app.model_purpose({"kind": "video", "id": primary["id"], "declared": True})
         self.assertEqual(problem.exception.code, "PROTOCOL_UNSUPPORTED")
+
+    async def test_edit_model_code_and_delete(self):
+        self.provider("provider", "responses")
+        model = self.model("provider", "first-code")
+        other = self.model("provider", "another-code")
+        model_id = model["id"]
+        self.app.model_purpose({"kind": "chat", "id": model_id})
+        self.app.model_purpose({"kind": "file", "id": model_id, "declared": True})
+        self.app.model_select({"id": model_id})
+        with self.assertRaises(Failure) as collision:
+            self.app.model_save({**model, "remote_id": other["remote_id"]})
+        self.assertEqual(collision.exception.code, "CONFLICT")
+        changed = self.app.model_save({**model, "remote_id": "new-code", "display_name": "新展示名", "capabilities": ["file"]})
+        self.assertEqual(changed["id"], model_id)
+        self.assertFalse(changed["capabilities"])
+        self.storage.activate(self.profile)
+        state = self.app.state({})
+        self.assertEqual(state["purposes"]["chat"], model_id)
+        self.assertNotIn("file", state["purposes"])
+        with self.assertRaises(Failure):
+            self.app.model_delete({"id": model_id})
+        self.app.model_delete({"id": model_id, "confirmed": True})
+        state = self.app.state({})
+        self.assertIsNone(state["purposes"]["chat"])
+        self.assertNotEqual(state["selected_model"], model_id)
+        self.assertEqual([m["id"] for m in state["models"]], [other["id"]])
+
+    async def test_delegate_executes_within_role_and_audits_each_result(self):
+        self.app.runs["run"] = (None, "conv")
+        context = ToolContext(self.app, "run", "execute", True, {}, None, "main", self.app.epoch)
+        context.conversation = "conv"
+        tools = {t.name: t for t in build_tools({"memory_search"}, role="记忆秘书")}
+        wrapper = SimpleNamespace(context=context)
+        denied = json.loads(await tools["workspace_list"].on_invoke_tool(wrapper, '{"path":"."}'))
+        self.assertEqual(denied["error"]["code"], "PERMISSION_DENIED")
+        with patch.object(self.app, "recall", return_value={"entries": []}):
+            valid = json.loads(await tools["memory_search"].on_invoke_tool(wrapper, '{"query":"测试"}'))
+        self.assertTrue(valid["ok"])
+        self.assertEqual(context.role, "主智能体")
+        self.assertEqual(self.storage.rows("SELECT role,tool,code FROM audit ORDER BY rowid"), [
+            {"role":"记忆秘书","tool":"workspace_list","code":"PERMISSION_DENIED"},
+            {"role":"记忆秘书","tool":"memory_search","code":"OK"},
+        ])
 
     async def test_search_and_media_send_the_configured_api_code(self):
         self.provider("chat")

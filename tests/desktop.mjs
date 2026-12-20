@@ -29,7 +29,7 @@ const recorded = [];
 const mock = createServer(async (req, res) => {
   if (req.url === '/example') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p>');
+    res.end('<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent=\'已展开详情\'">展开详情</button>');
     return;
   }
   if (req.url === '/v1/models') {
@@ -53,6 +53,15 @@ const mock = createServer(async (req, res) => {
   const payload = JSON.parse(Buffer.concat(chunks));
   recorded.push(payload);
   const prompt = payload.messages.findLast(item => item.role === 'user')?.content || '';
+  if (Array.isArray(prompt)) {
+    assert.equal(payload.model, 'third-fixture');
+    const media = prompt.find(part => part.type === 'video_url');
+    assert.ok(media?.video_url?.url.startsWith('data:video/mp4;base64,'));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ id: 'media-fixture', object: 'chat.completion', created: 1700000000,
+      model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:'已分析测试视频。'}}] }));
+    return;
+  }
   if (prompt.includes('模拟限流')) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'fixture rate limit', type: 'fixture' } }));
@@ -84,7 +93,25 @@ const mock = createServer(async (req, res) => {
       event({}, 'tool_calls'); end(); return;
     }
     const answer = JSON.parse(data.content);
-    event({ content: answer.ok ? answer.data.text.trim() : answer.error.code }); event({}, 'stop'); end(); return;
+    setTimeout(() => {
+      event({ content: answer.ok && answer.data.text.includes('真实 Chromium 页面') ? '真实 Chromium 页面' : answer.error?.code || '网页正文未找到' });
+      event({}, 'stop'); end();
+    }, 1800);
+    return;
+  }
+  if (prompt.includes('操作页面测试')) {
+    const actions = payload.messages.filter(m => m.role === 'tool');
+    if (actions.length < 2) {
+      const state = actions.length && JSON.parse(actions[0].content);
+      const action = !state ? {action:'observe',target:'',value:''} : {
+        action:'click', target:state.data.controls.find(item => item.target.endsWith(':展开详情')).target, value:'',
+      };
+      event({ tool_calls: [{ index:0, id:'action-'+actions.length, type:'function',
+        function:{name:'browser_action', arguments:JSON.stringify(action)} }] });
+      event({},'tool_calls'); end(); return;
+    }
+    event({ content:JSON.parse(actions[1].content).ok ? '网页普通操作完成。' : '网页操作被阻止。' });
+    event({},'stop'); end(); return;
   }
   if (prompt.includes('播放位置')) {
     const data = payload.messages.findLast(m => m.role === 'tool');
@@ -101,6 +128,19 @@ const mock = createServer(async (req, res) => {
     event({}, 'stop');
     end();
     return;
+  }
+  if (prompt.includes('分析视频片段')) {
+    const data = payload.messages.findLast(m => m.role === 'tool');
+    if (!data) {
+      event({ tool_calls: [{
+        index: 0, id: 'native-clip', type: 'function',
+        function: { name: 'video_analyze', arguments: JSON.stringify({start_ms:1000,end_ms:3000,question:'说明画面'}) },
+      }] });
+      event({}, 'tool_calls'); end(); return;
+    }
+    const answer = JSON.parse(data.content);
+    event({content:answer.ok ? answer.data.text : answer.error.code});
+    event({}, 'stop'); end(); return;
   }
   if (prompt.includes('正在生成')) {
     event({ content: '这段将保留' });
@@ -299,6 +339,14 @@ try {
   await get('最小化视频对话').click();
   await get('展开视频回复').click();
   await page.screenshot({ path: path.join(evidence, 'video-playback.png') });
+  await get('回到主聊天').click();
+  await typeSend('分析视频片段');
+  await show('发送视频素材');
+  await show('时码样本.mp4 · 1–3 秒');
+  await get('允许本次').click();
+  await show('已分析测试视频。');
+  await get('视频').click();
+  await get('打开视频对话').click();
   await page.getByRole('checkbox', { name: '允许读取提问时的播放位置' }).click();
   await page.waitForFunction(() => !document.querySelector('.inspector input:first-of-type')?.checked);
   await page.getByRole('textbox', { name: '视频对话消息' }).fill('再问一次播放位置');
@@ -328,11 +376,11 @@ try {
   await page.getByLabel('PDF 第 2 页', { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelector('canvas[aria-label="PDF 第 2 页"]')?.height > 400);
   await get('手写').click();
-  const pdfLayer = page.locator('.pdf-layer');
-  const rect = await pdfLayer.boundingBox();
-  await page.mouse.move(rect.x + 70, rect.y + 130);
+  const pdfLayer = page.getByLabel('第 2 页批注图层');
+  await pdfLayer.scrollIntoViewIfNeeded();
+  await pdfLayer.hover({position:{x:70,y:130}});
   await page.mouse.down();
-  await page.mouse.move(rect.x + 161, rect.y + 158, { steps: 12 });
+  await pdfLayer.hover({position:{x:161,y:158}});
   await page.mouse.up();
   await page.locator('svg polyline[data-mark]').waitFor();
   await get('撤回').click();
@@ -399,7 +447,11 @@ try {
   await address.fill(new URL('/example', base).href);
   await address.press('Enter');
   await show('本机试验页面');
-  const web = app.context().pages().find(p => p.url().endsWith('/example'));
+  let web;
+  for (let i = 0; i < 40 && !web; i++) {
+    web = app.context().pages().find(p => p.url().endsWith('/example'));
+    if (!web) await new Promise(resolve => setTimeout(resolve, 100));
+  }
   assert.ok(web);
   assert.equal(await web.evaluate(() => typeof window.desktop), 'undefined');
   await web.getByLabel('示例表单').fill('浏览器输入');
@@ -407,22 +459,48 @@ try {
   await page.getByRole('dialog', { name:'选择浏览器会话' }).getByRole('button', { name: '界面和工具联调' }).click();
   await page.getByLabel('AI 阅读界面').click();
   await page.getByLabel('Browser Use · 操作网页').click();
+  assert.equal(await get('暂停 AI 使用').count(), 0);
+  const popup = app.windows().find(candidate => candidate.url().endsWith('?floating=1')) ||
+    await app.waitForEvent('window', { predicate: candidate => candidate !== page });
+  await popup.waitForURL(/floating=1/);
+  assert.ok(popup);
+  const popupId = await app.evaluate(({BrowserWindow}) =>
+    BrowserWindow.getAllWindows().find(child => child.webContents.getURL().includes('floating=1')).id);
+  assert.equal(await app.evaluate(({BrowserWindow}, id) => {
+    const w = BrowserWindow.fromId(id);
+    w.setSize(540, 440);
+    return w.isResizable() && w.getSize().join() === '540,440' && !!w.getParentWindow();
+  }, popupId), true);
+  assert.equal(await popup.evaluate(() => typeof window.desktop), 'undefined');
+  await popup.getByRole('textbox', { name: '网页对话消息' }).fill('读取页面测试');
+  await popup.getByRole('button', { name: '发送网页消息' }).click();
+  await show('Agent 正在使用浏览器');
   await get('暂停 AI 使用').click();
   await get('继续 AI 使用').click();
-  await get('与 AI 一起使用').click();
-  await show('共同使用中');
-  await page.getByLabel('网页对话消息').fill('读取页面测试');
-  await get('发送网页消息').click();
-  await show('发送可见网页文字和控件');
-  await get('允许本次').click();
-  await show('真实 Chromium 页面');
-  await get('终止 AI 使用').click();
-  await get('关闭网页对话').click();
+  await popup.getByText('真实 Chromium 页面', { exact:true }).waitFor();
+  assert.equal(await page.getByText('发送可见网页文字和控件').count(), 0);
+  await page.locator('.web-control').waitFor({state:'hidden'});
+  const tool = popup.locator('details').filter({hasText:'浏览器操作'}).first();
+  assert.equal(await tool.getAttribute('open'), null);
+  await tool.locator('summary').click();
+  await tool.getByText('执行状态 · 已完成').waitFor();
+  await popup.screenshot({path:path.join(evidence,'browser-chat.png')});
+  await popup.getByRole('textbox', { name:'网页对话消息' }).fill('操作页面测试');
+  await popup.getByRole('button', { name:'发送网页消息' }).click();
+  await web.getByRole('button',{name:'已展开详情'}).waitFor();
+  await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
+  await Promise.all([popup.waitForEvent('close'),
+    app.evaluate(({BrowserWindow}, id) => BrowserWindow.fromId(id).close(), popupId)]);
   await get('加入书签').click();
   await show('已加入书签。');
   await get('新建标签页').click();
   await get('书签').click();
   await page.locator('.web-record').first().waitFor();
+  await page.getByLabel('书签名称').first().fill('已重命名的书签');
+  await get('改名').click();
+  await page.locator('.web-record button.list-choice').filter({hasText:'已重命名的书签'}).waitFor();
+  await get('移除记录').click();
+  await show('暂无匹配记录');
   await get('返回网页').click();
   await get('历史记录').click();
   await page.locator('.web-record').first().waitFor();

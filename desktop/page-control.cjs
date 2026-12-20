@@ -1,13 +1,17 @@
 ﻿// Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
 function interact(request) {
+  const sensitive = /密码|验证码|登录|付款|支付|转账|删除|购买|pass(?:word|code|key)|credential|sign[ -]?in|log[ -]?in|one.time|checkout|purchase|payment|delete|transfer|confirm order/i;
+  const privateField = 'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[autocomplete="username"]';
+  const sensitiveContext = item => item.matches(privateField) ||
+    !!item.closest('form:has(' + privateField + '),[role="form"]:has(' + privateField + ')');
+  const label = item => (item.getAttribute('aria-label') || item.innerText || item.placeholder || item.title || '').trim().slice(0,90);
   const visible = item => {
     const rect = item.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
       rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
   };
   const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"]'))
-    .filter(item => visible(item) && !item.disabled && !item.closest('form:has(input[type="password"])')).slice(0,80);
-  const label = item => (item.getAttribute('aria-label') || item.innerText || item.placeholder || item.title || '').trim().slice(0,90);
+    .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item))).slice(0,80);
   const controls = nodes.map((item,index) => ({ target: `${index + 1}:${label(item)}`, role: item.getAttribute('role') || item.tagName.toLowerCase() }));
   if (request.action === 'observe') {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -26,7 +30,18 @@ function interact(request) {
   }
   const element = nodes[controls.findIndex(item => item.target === request.target)];
   if (!element || !label(element)) return { error: '目标已变化，请重新查看页面。' };
-  if (request.action === 'click') element.click();
+  // Never invoke forms or actions on pages with visible credential fields.
+  if ([...document.querySelectorAll(privateField)].some(visible) ||
+      sensitive.test([element.id, element.getAttribute('name'), element.getAttribute('autocomplete'), element.getAttribute('href')].join(' '))) {
+    return { error: '请由用户在网页内手动完成登录及敏感操作。' };
+  }
+  if (request.action === 'click') {
+    if (element.matches('button[type=submit],form button:not([type]),a[download]') ||
+        (element.matches('a[href]') && (new URL(element.href).origin !== location.origin || element.target && element.target !== '_self'))) {
+      return { error: '表单提交、下载或跨站打开需要用户手动操作。' };
+    }
+    element.click();
+  }
   else if (request.action === 'input' && element.matches('input[type=text],input[type=search],textarea')) {
     element.focus();
     element.value = request.value;
@@ -44,42 +59,72 @@ class PageControl {
     this.state = 'idle';
     this.read = false;
     this.generation = 0;
+    this.runId = null;
+    this.task = null;
   }
 
   change(command) {
     const active = ['running','shared'].includes(this.state);
     if (command === 'read') this.read = !this.read;
-    else if (command === 'stop') { this.state = 'idle'; this.read = false; }
+    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; }
     else if (command === 'start' && this.state === 'idle') this.state = 'running';
     else if (command === 'pause' && active) this.state = 'paused';
     else if (command === 'resume' && this.state === 'paused') this.state = 'running';
     else if (command === 'shared' && active) this.state = 'shared';
     else throw new Error('当前状态无法执行该操作。');
-    this.generation++;
+    if (['read','start','stop'].includes(command)) this.generation++;
+    if (command === 'resume') { this.task?.resolve(); this.task = null; }
+    if (command === 'stop') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
+  }
+
+  finish(runId) {
+    if (this.runId !== runId) return;
+    this.runId = null;
+    if (this.state === 'paused') this.state = 'running';
+    this.task?.reject(new Error('网页任务已结束。'));
+    this.task = null;
+    this.browser.publish();
   }
 
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
     if (!tab?.url || tab.error || this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
     return { id: tab.id, generation: this.generation, origin: new URL(tab.url).origin,
-      read: this.read, write: ['running','shared'].includes(this.state) };
+      read: this.read || ['running','shared'].includes(this.state), write: ['running','shared'].includes(this.state) };
   }
 
   async run(request) {
-    // The approval dialog temporarily detaches the native view. Wait for React to restore its bounds.
+    const started = Date.now();
+    if (this.state === 'paused' && this.runId === request.run_id) {
+      let timer;
+      let pending;
+      try {
+        await new Promise((resolve, reject) => {
+          if (this.task) { reject(new Error('已有暂停的操作。')); return; }
+          pending = this.task = { resolve, reject };
+          timer = setTimeout(() => reject(new Error('暂停时间过长，请重发操作。')), 100000);
+        });
+      } finally {
+        clearTimeout(timer);
+        if (this.task === pending) this.task = null;
+      }
+    }
+    // Allow the trusted renderer to restore the visible native view during layout changes.
     for (let attempt = 0; !this.browser.view && attempt < 20 && !this.browser.disposed; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     const current = this.grant();
     const tab = this.browser.tabs.get(this.browser.id);
     const approved = request.grant;
-    if (!this.browser.view || !tab || !current || current.id !== approved.id || current.origin !== approved.origin ||
+    if (Date.now() - started > 105000 || !this.browser.view || !tab || !current || current.id !== approved.id || current.origin !== approved.origin ||
         current.generation !== approved.generation || this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('当前网页未显示或授权已变化。');
     const args = request.args;
     if (!['observe','scroll','click','input','select'].includes(args.action)) throw new Error('未知操作。');
     if (args.action === 'observe' ? !current.read : !current.write) throw new Error('请检查网页读取和操作权限。');
     const wc = tab.view.webContents;
     if (wc.isLoading() || wc.getURL() !== tab.url) throw new Error('请等待网页加载完成。');
+    this.runId = request.run_id;
+    this.browser.publish();
     const code = `(${interact.toString()})(${JSON.stringify(args)})`;
     const result = await wc.executeJavaScriptInIsolatedWorld(999, [{ code }]);
     if (result.error) throw new Error(result.error);

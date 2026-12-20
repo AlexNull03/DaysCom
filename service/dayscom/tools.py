@@ -1,6 +1,6 @@
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from agents import FunctionTool
@@ -55,12 +55,20 @@ DEFINITIONS = (
         "kind":{"type":"string","enum":["calendar","diary"]},
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
-    Definition("browser_action", "在已挂载的网页观察可见内容或按用户意图操作。需用户逐次确认。先 observe 获取目标。禁止操作登录与敏感信息。未授权返回 PERMISSION_DENIED。", "browser", {
+    Definition("browser_action", "在已挂载且已授权的当前网页读取或操作普通控件。先 observe 获取目标；切换标签或来源须重新授权。禁止操作登录、凭据和敏感行为。", "browser", {
         "action": {"type":"string", "enum":["observe", "click", "scroll", "input", "select"], "description":"观察、点击、滚动、填写非敏感文本或选择"},
         "target": {"type":"string", "description":"观察结果中的控件编号和名称，观察或滚动时填空字符串"},
         "value": {"type":"string", "description":"普通文本、选项值、up 或 down，无内容时填空字符串"},
     }),
     Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
+    Definition("video_analyze", "将挂载视频交给已配置的原生视频理解模型，回答问题并返回素材时间范围。范围最长 60 秒、文件最多 16 MiB。start_ms 和 end_ms 同为 -1 时分析完整文件。", "video_analyze", {
+        "start_ms": {"type": "integer", "description": "起点毫秒，-1 表示整段"},
+        "end_ms": {"type": "integer", "description": "终点毫秒，-1 表示整段"},
+        "question": {"type": "string", "description": "需要分析的问题"},
+    }),
+    Definition("document_analyze", "将挂载文档的 PDF 交给已配置的原生文件模型。最多 16 MiB。原文含图表时优先标明页码。", "document_analyze", {
+        "question": {"type": "string", "description": "需要分析的问题"},
+    }),
     Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。需要用户确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
     Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。需确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
     Definition("workspace_mkdir", "在选定工作区创建目录。仅执行模式且用户确认。父目录必须存在。", "mkdir", {"path": PATH}),
@@ -77,24 +85,30 @@ DEFINITIONS = (
 WRITES = {"write", "move", "delete", "mkdir"}
 
 
-def build_tools(allowed=None):
+def build_tools(allowed=None, *, role=None):
     def register(definition):
         async def invoke(wrapper, raw):
+            context = replace(wrapper.context, role=role, allow_files=False) if role else wrapper.context
+            executor = context.service.tools
+            def rejected(code, message):
+                trace = identifier()
+                executor.audit(context, definition.name, trace, "rejected", code)
+                return json.dumps(result(error=Failure(code, message), trace_id=trace), ensure_ascii=False)
             if allowed is not None and definition.name not in allowed:
-                return json.dumps(result(error=Failure('PERMISSION_DENIED','本次委派仅限指定的只读范围。')),ensure_ascii=False)
+                return rejected('PERMISSION_DENIED','本次委派仅限指定的只读范围。')
             try:
                 if len(raw) > 100_000:
                     raise ValueError()
                 args = json.loads(raw)
                 if not isinstance(args, dict) or args.keys() != definition.fields.keys():
                     raise ValueError()
-                expected_types = {"string": str, "boolean": bool}
+                expected_types = {"string": str, "boolean": bool, "integer": int}
                 for name, field in definition.fields.items():
                     if type(args[name]) is not expected_types[field["type"]]:
                         raise ValueError()
             except (ValueError, TypeError):
-                return json.dumps(result(error=Failure("INVALID_ARGUMENT", "工具参数与定义不符。")), ensure_ascii=False)
-            response = await wrapper.context.service.tools.invoke(wrapper.context, definition, args)
+                return rejected("INVALID_ARGUMENT", "工具参数与定义不符。")
+            response = await executor.invoke(context, definition, args)
             return json.dumps(response, ensure_ascii=False)
 
         return FunctionTool(
@@ -175,12 +189,10 @@ class ToolExecution:
                     data=self.service.recall(context.conversation,args.get('query','')[:300],recent=definition.operation=='state_query')
             elif definition.operation == 'reader':
                 snapshot = self.service.reading_contexts.get(context.run_id)
-                if not snapshot or self.service.storage.pref('reader.read')!='on':
+                if self.service.storage.pref('reader.read') != 'on':
                     raise Failure('PERMISSION_DENIED','请先开启本文件的 AI 伴读权限。')
-                await self.emit_approval(context,trace,'发送当前页原文和批注摘要',{
-                    'external':context.provider['base_url'], 'query':f"{snapshot['name']} · 第 {snapshot['page']} 页"})
-                if snapshot is not self.service.reading_contexts.get(context.run_id) or self.service.storage.pref('reader.read')!='on':
-                    raise Failure('STALE_TARGET','文件或授权已发生变化。')
+                if not snapshot:
+                    raise Failure('CONTEXT_REQUIRED', '请先把打开的文档挂载到当前会话。')
                 data = {k:snapshot[k] for k in ('page','text','name','annotations')}
             elif definition.operation in ('planner_query','planner_change'):
                 data = await self.planner(context, definition.operation, args, trace)
@@ -189,8 +201,10 @@ class ToolExecution:
             elif definition.operation == "video_position":
                 video = self.service.video_contexts.get(context.run_id)
                 if video is None:
-                    raise Failure("PERMISSION_DENIED", "该回合没有授权的视频位置。")
+                    raise Failure("CONTEXT_REQUIRED", "请把打开的视频挂载到当前会话，并允许读取播放位置。")
                 data = {key: video[key] for key in ("name", "time_ms", "duration_ms", "captured_at")}
+            elif definition.operation in ("video_analyze", "document_analyze"):
+                data = await self.analyze_media(context, definition.operation, args, trace)
             elif definition.operation == "search":
                 data = await self.search(context, args, trace)
             else:
@@ -207,6 +221,53 @@ class ToolExecution:
             return result(error=Failure(code, "工具执行中断，请重新检查目标。"), trace_id=trace)
         finally:
             self.audit(context, definition.name, trace, decision, code)
+
+    async def analyze_media(self, context, operation, args, trace):
+        video = operation == "video_analyze"
+        kind = "video" if video else "file"
+        snapshots = self.service.video_contexts if video else self.service.reading_contexts
+        snapshot = snapshots.get(context.run_id)
+        if not snapshot:
+            raise Failure("CONTEXT_REQUIRED", "当前会话缺少获准的挂载资料。")
+        if not video and self.service.storage.pref('reader.read') != 'on':
+            raise Failure("PERMISSION_DENIED", "AI 伴读授权已关闭。")
+        model, provider = self.service.resolve_purpose(kind)
+        question = args["question"].strip()
+        if not question or len(question) > 3400:
+            raise Failure("INVALID_ARGUMENT", "问题须为 1–3400 字符。")
+        start, end = args.get("start_ms", -1), args.get("end_ms", -1)
+        whole = start == end == -1
+        if video and not whole and (not 0 <= start < end <= snapshot["duration_ms"] or end - start > 60000):
+            raise Failure("INVALID_ARGUMENT", "片段须在视频内且不超过 60 秒。")
+        target = "整份文件" if whole else f"{start / 1000:g}–{end / 1000:g} 秒"
+        await self.emit_approval(context, trace, "发送视频素材" if video else "发送 PDF 原件", {
+            "external": provider["base_url"], "query": f"{snapshot['name']} · {target}",
+        })
+        def check():
+            if snapshots.get(context.run_id) is not snapshot or (not video and self.service.storage.pref('reader.read') != 'on'):
+                raise Failure("STALE_TARGET", "挂载资料已更换或授权已撤销。")
+            if self.service.resolve_purpose(kind) != (model, provider):
+                raise Failure("STALE_TARGET", "资料理解模型已更换，请重新发起。")
+        check()
+        pending = asyncio.get_running_loop().create_future()
+        self.service.media_requests[trace] = pending
+        try:
+            self.service.emit("media.request", trace=trace, source="video" if video else "reader", id=snapshot["id"],
+                              start=None if whole else start, end=None if whole else end)
+            reply = await asyncio.wait_for(pending, 110)
+            artifact = reply.get("data")
+            if not artifact:
+                raise Failure("MEDIA_UNAVAILABLE", reply.get("error") or "当前素材无法读取。")
+            check()
+            data = await self.service.extensions_media({
+                "kind": kind, "model": model["id"], "endpoint": provider["base_url"],
+                "path": artifact["path"], "question": f"{question}\n素材范围：{target}。",
+            })
+            check()
+            return {**data, **{k: artifact[k] for k in ("start_ms", "end_ms") if k in artifact}}
+        finally:
+            self.service.media_requests.pop(trace, None)
+            self.service.emit("media.release", trace=trace)
 
     async def file(self, context, definition, args, trace):
         operation = definition.operation
@@ -275,22 +336,20 @@ class ToolExecution:
     async def browser(self, context, args, trace):
         grant = context.web
         reading = args["action"] == "observe"
-        if not grant or not (grant["read"] if reading else grant["write"] and context.mode == "execute"):
-            raise Failure("PERMISSION_DENIED", "请在浏览器会话中单独授权本次查看或操作。")
+        if not grant:
+            raise Failure("CONTEXT_REQUIRED", "请打开网页、挂载当前会话并开启网页读取或 Browser Use。")
+        if not (grant["read"] if reading else grant["write"]):
+            raise Failure("PERMISSION_DENIED", "请开启对应的网页权限。")
         if len(args["target"]) > 120 or len(args["value"]) > 500:
             raise Failure("INVALID_ARGUMENT", "网页操作内容超出范围。")
-        await self.emit_approval(context, trace, "发送可见网页文字和控件" if reading else "操作当前网页", {
-            "external": context.provider["base_url"] if reading else grant["origin"],
-            "query": f'{grant["origin"]} · {args["action"]} {args["target"]} {args["value"]}',
-        })
         future = asyncio.get_running_loop().create_future()
         self.service.browser_requests[trace] = future
         try:
-            self.service.emit("browser.action", trace=trace, grant=grant, args=args)
-            data = await asyncio.wait_for(future, 12)
-            if not data:
-                raise Failure("STALE_TARGET", "网页、权限或目标发生变化，请重新确认。")
-            return data
+            self.service.emit("browser.action", trace=trace, run_id=context.run_id, grant=grant, args=args)
+            response = await asyncio.wait_for(future, 120)
+            if not response.get("data"):
+                raise Failure("STALE_TARGET", response.get("reason") or "网页、权限或目标发生变化。")
+            return response["data"]
         except TimeoutError:
             raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None
         finally:
@@ -301,7 +360,7 @@ class ToolExecution:
         if not query or len(query) > 500:
             raise Failure("INVALID_ARGUMENT", "搜索问题须为 1–500 个字符。")
         if not context.online:
-            raise Failure("PERMISSION_DENIED", "本轮联网已关闭。")
+            raise Failure("NETWORK_DISABLED", "本轮联网已关闭。请在聊天输入处打开联网。")
         model, provider = self.service.resolve_purpose("search")
         await self.emit_approval(context, trace, "向模型服务提交联网搜索", {
             "external": provider["base_url"], "query": query,
@@ -319,9 +378,11 @@ class ToolExecution:
 
 async def provider_search(client, provider, model, query):
     """Send only the approved query to the selected search model."""
+    openrouter = urlsplit(provider["base_url"]).hostname == "openrouter.ai"
     if provider["protocol"] == "responses":
+        search_tool = {"type": "openrouter:web_search", "parameters": {"max_results": 5}} if openrouter else {"type": "web_search"}
         response = await client.responses.create(
-            model=model, input=query, tools=[{"type": "web_search"}], tool_choice="required",
+            model=model, input=query, tools=[search_tool], tool_choice="required",
             max_output_tokens=1500, store=False,
         )
         if not any(item.type == "web_search_call" and item.status == "completed" for item in response.output):
@@ -337,7 +398,6 @@ async def provider_search(client, provider, model, query):
                                 sources.append(source)
         return {"answer": response.output_text[:6000], "sources": sources[:12]}
 
-    openrouter = urlsplit(provider["base_url"]).hostname == "openrouter.ai"
     if openrouter:
         options = {"plugins": [{"id": "web", "max_results": 5}]}
     else:

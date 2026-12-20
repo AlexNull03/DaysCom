@@ -217,7 +217,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
         <label className="check-label"><input type="checkbox" checked={web.control !== 'idle'} disabled={!web.current}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'stop')} />Browser Use · 操作网页</label>
-        <p>读取和操作都需要逐次确认。切换标签后重新授权。</p>
+        <p>开启后允许在当前标签读取和操作普通控件。切换标签或网站会结束授权。请在网页内手动登录。</p>
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!web.current} onClick={web.chat}>打开网页对话</button>
           {web.bound && <button className="quiet-button" onClick={web.detach}>解除挂载</button>}</div>
@@ -225,7 +225,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       {video && <section className="inspector-section">
         <label className="check-label"><input type="checkbox" disabled={!video.asset} checked={video.reading}
           onChange={event => video.changeReading(event.target.checked)} />允许读取提问时的播放位置</label>
-        <p>位置、文件名和时长可发送给本轮模型。画面与音轨保留在本机。</p>
+        <p>可读取当前进度。需要分析完整视频或片段时，会先显示范围与目标模型服务。</p>
 
         <button className="inspector-row" disabled={!video.asset} type="button" onClick={video.select}>
           <MessageSquare size={16} /><span className="ellipsis">{video.bound?.title || '未选择'}</span><small>选择会话</small>

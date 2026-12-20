@@ -4,10 +4,9 @@ import { effortLabels } from './api';
 import { IconButton, Popup } from './controls';
 
 export default function Composer({ memory, draft, setDraft, input, state, model, select, send, stop, activeRun,
-  sending, active, configured, openSettings, openModels, usage, estimate }) {
+  sending, active, configured, openSettings, openModels, usage, estimate, online, setOnline }) {
   const [open, setOpen] = useState(null);
   const [mode, setMode] = useState('ask');
-  const [online, setOnline] = useState(false);
   const [maxTokens, setMaxTokens] = useState('');
   const [temperature, setTemperature] = useState('');
   const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id || m.id === state.purposes?.chat);

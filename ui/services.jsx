@@ -2,7 +2,7 @@
 import { ErrorNotice,Modal } from './controls';
 import {unwrap} from './api';
 
-export const mediaKinds={image:'图片理解',file:'原生文件理解（PDF）',video:'视频理解',audio:'原生音频理解',transcribe:'语音转写',speech:'语音生成'};
+export const mediaKinds={image:'图片理解',file:'原生文件理解（PDF）',video:'视频理解'};
 export function Services({call}) {
   const [items,setItems]=useState([]),[busy,setBusy]=useState(false),[error,fail]=useState('');
   useEffect(()=>{call('extensions.list').then(setItems).catch(e=>fail(e.message));},[]);

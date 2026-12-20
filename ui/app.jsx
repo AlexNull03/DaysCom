@@ -10,6 +10,7 @@ import { MediaTask } from './services';
 import Memory from './memory';
 import { Exchange } from './exchange';
 import Composer from './composer';
+import { MessageBody } from './message-body';
 import { Calendar, Diary, Reminders } from './planner';
 import BrowserPane from './browser';
 import Settings from './settings';
@@ -29,7 +30,7 @@ function Message({ row, retry }) {
     <div className="message-content">
       <div className="message-meta"><strong>{mine ? '你' : 'DaysCom'}</strong>
         {row.created && <time dateTime={row.created}>{shortDate(row.created)}</time>}</div>
-      {row.body && <div className="message-text">{row.body}</div>}
+      <MessageBody row={row} />
       {row.status === 'streaming' && <span className="streaming" role="status">正在回复<span>…</span></span>}
       {['failed', 'cancelled', 'interrupted'].includes(row.status) && <div className="message-problem">
         <CircleAlert size={15} /><span>{row.error?.message ?? (row.status === 'cancelled' ? '已停止回复' : '上次回复中断')}</span>
@@ -64,6 +65,7 @@ export default function App() {
   const [rows, setRows] = useState([]);
   const [before, setBefore] = useState(null);
   const [draft, setDraft] = useState('');
+  const [online, setOnline] = useState(false);
   const [area, setArea] = useState('chat');
   const [side, setSide] = useState(false);
   const [hiddenLeft, setHiddenLeft] = useState(false);
@@ -93,6 +95,7 @@ export default function App() {
   const [web, setWeb] = useState(null);
   const [webBinding, setWebBinding] = useState('');
   const [webChat, setWebChat] = useState(false);
+  const floatingAction = useRef(null);
   const [nativeOverlay,setNativeOverlay] = useState(false);
   const [browserUsed, setBrowserUsed] = useState(false);
   const [readerUsed, setReaderUsed] = useState(false);
@@ -252,6 +255,10 @@ export default function App() {
         return;
       }
       if (value.epoch !== R.epoch) return;
+      if (value.event === 'floating.action') {
+        floatingAction.current?.(value);
+        return;
+      }
       if (value.event === 'proactive.sent') {
         refresh().catch(display);
         if (value.conversation_id === R.current) reloadChat(R.current).catch(display);
@@ -262,12 +269,12 @@ export default function App() {
         setApprovals(previous => previous.filter(item => item.approval_id !== value.approval_id));
       } else if (value.event === 'chat.delta' && value.conversation_id === R.current) {
         setRows(previous => previous.map(item => item.id === value.id && item.status === 'streaming'
-          ? { ...item, body: item.body + value.delta } : item));
+          ? { ...item, body: value.body, blocks: value.blocks } : item));
       } else if (value.event === 'chat.finished') {
         setState(previous => ({ ...previous, runs: previous.runs.filter(item => item.id !== value.run_id) }));
         if (value.conversation_id === R.current) {
           setRows(previous => previous.map(item => item.id === value.id ?
-            { ...item, status: value.status, body: value.body, error: value.error, usage: value.usage } : item));
+            { ...item, status: value.status, body: value.body, blocks: value.blocks, error: value.error, usage: value.usage } : item));
           if (R.sending) return;
           reloadChat(value.conversation_id).catch(display);
         }
@@ -292,6 +299,7 @@ export default function App() {
 
   function resetProfileView(next) {
     clearChat();
+    setOnline(false);
     applyState({ ...blank, ...next });
     changeVideo(null);
     setBook(null); setBrowserUsed(false);
@@ -350,19 +358,20 @@ export default function App() {
     return value.id;
   }
 
-  async function submit(options, retryId = null, withVideo = false) {
+  async function submit(options, retryId = null) {
     if (R.sending || !R.current) return;
     if (!configured) { showSettings(); return; }
     R.sending = true;
     setSending(true);
     setNotice('');
     const id = R.current, body = R.draft, epoch = R.epoch;
-    const position = withVideo && videoReading && player.current && videoBinding === id
+    const position = video && videoReading && player.current && videoBinding === id
       ? { id: video.id, time_ms: Math.round(player.current.currentTime * 1000) } : undefined;
     try {
-      const reading = options.scene === 'reader' && state.rights['reader.read'] ? await readerReference.current?.() : null;
+      const reading = bindings.reader === id && state.rights['reader.read'] ? await readerReference.current?.() : null;
       await persistDraft();
-      const setup = { ...options, id, model_id: model.id, effort: model.effort, video: position, reading };
+      const setup = { ...options, online, web: area === 'browser' && webBinding === id,
+        id, model_id: model.id, effort: model.effort, video: position, reading };
       const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
         await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
       if (R.current === id && R.epoch === epoch && !retryId) {
@@ -378,6 +387,31 @@ export default function App() {
       if (R.current === id && R.epoch === epoch) reloadChat(id).catch(display);
     }
   }
+
+  const showFloating = area === 'browser' && webChat && webBinding && webBinding === current && !approvals.length;
+  useEffect(() => {
+    if (showFloating) window.desktop.floatingChat({
+      epoch: state.epoch, title: conversation?.title || '网页对话', conversationId: current,
+      rows: rows.slice(-16).map(row => ({ ...row, body: row.body.slice(0, 10000),
+        blocks: row.body.length > 10000 ? null : row.blocks })),
+      draft, online, running: Boolean(activeRun), busy: Boolean(activeRun || sending),
+    }).catch(display);
+  }, [showFloating, state.epoch, current, conversation?.title, rows, draft, online, activeRun, sending]);
+  useEffect(() => {
+    if (!showFloating) window.desktop.floatingChat(null).catch(() => {});
+  }, [showFloating]);
+  floatingAction.current = event => {
+    if (event.action === 'close') { setWebChat(false); return; }
+    if (!showFloating || event.conversation_id !== current) return;
+    if (event.action === 'main') { setArea('chat'); return; }
+    if (event.action === 'online') { setOnline(value => !value); return; }
+    if (event.action === 'draft') setLocalDraft(event.body || '');
+    if (event.action === 'send' && event.body?.trim()) {
+      setLocalDraft(event.body);
+      void submit({ mode: 'ask' });
+    }
+    if (event.action === 'stop' && activeRun) call('chat.stop', { run_id: activeRun.id }).catch(display);
+  };
 
   async function menuAction(action, row) {
     if (action === 'export') { setExportId(row.id);setModal('exchange');return; }
@@ -590,7 +624,8 @@ export default function App() {
                 select={direct(async (id, effort) => { await call('model.select', { id, ...(effort !== undefined ? { effort } : {}) }); await refresh(); })}
                 send={submit} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
                 activeRun={activeRun} sending={sending} active={Boolean(current)} configured={configured}
-                openSettings={showSettings} openModels={showModelSettings} usage={usage} estimate={estimate} />}
+                openSettings={showSettings} openModels={showModelSettings} usage={usage} estimate={estimate}
+                online={online} setOnline={setOnline} />}
           </div>}
         </>}
       {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
@@ -603,7 +638,7 @@ export default function App() {
         </Suspense>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
         <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
-          submit={() => submit({ mode: 'ask', online: false }, null, true)} run={activeRun}
+          submit={() => submit({ mode: 'ask' })} run={activeRun} online={online} setOnline={setOnline}
           stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
           close={() => setVideoChat(false)} main={() => setArea('chat')} />}
       {connection === 'ready' && user && !switching && (browserUsed || area === 'browser') &&
@@ -611,14 +646,8 @@ export default function App() {
           onChange={updateWeb} overlay={Boolean(nativeOverlay || modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
       {localScene && sceneChat === area && linked?.id === current && <VideoChat scene={activeArea[1]} name={linked.title}
         rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
-        submit={() => submit({mode:state.rights[area+'.write']?'execute':'ask',online:false,scene:area})}
+        submit={() => submit({mode:state.rights[area+'.write']?'execute':'ask',scene:area})} online={online} setOnline={setOnline}
         close={() => setSceneChat('')} main={() => setArea('chat')}/>}
-      {area === 'browser' && webChat && webBinding && webBinding === current && <div className="web-chat-dock">
-        <VideoChat scene="网页" name={conversation?.title ?? '网页对话'} rows={rows} draft={draft} update={setLocalDraft}
-          submit={() => submit({ mode: ['running','shared'].includes(web?.control) ? 'execute':'ask', online: false, web: true })}
-          run={activeRun} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
-          close={() => setWebChat(false)} main={() => setArea('chat')} />
-      </div>}
       <nav className="mobile-bar" aria-label="功能导航">
         {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
           onClick={() => openArea(id)}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></button>)}

@@ -1,8 +1,12 @@
 ﻿import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch,AsyncMock
 from dayscom.application import Application
+from dayscom.configuration import transport_supports
+from dayscom.extensions import parse_media
+from dayscom.errors import Failure
 
 
 class ExtensionTest(unittest.IsolatedAsyncioTestCase):
@@ -32,3 +36,20 @@ class ExtensionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.capabilities(model['id']),[])
         denied=await self.app.dispatch('extensions.media',{'kind':'video','model':model['id']},0)
         self.assertEqual(denied['error']['code'],'CAPABILITY_UNVERIFIED')
+
+    async def test_bailian_pdf_upload_reference_and_cleanup(self):
+        provider = {'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'protocol': 'chat_completions'}
+        self.assertTrue(transport_supports('file', provider, 'qwen-long'))
+        self.assertFalse(transport_supports('file', provider, 'qwen4-max'))
+        client = AsyncMock()
+        client.files.create.return_value = SimpleNamespace(id='file-fixture')
+        reply = SimpleNamespace(message=SimpleNamespace(content='测试 PDF'))
+        client.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+        result = await parse_media(client, provider, 'qwen-long', 'file', 'example.pdf', 'application/pdf', b'%PDF', '总结')
+        self.assertEqual(result, '测试 PDF')
+        client.files.create.assert_awaited_once_with(file=('example.pdf', b'%PDF', 'application/pdf'), purpose='file-extract')
+        self.assertIn({'role': 'system', 'content': 'fileid://file-fixture'}, client.chat.completions.create.call_args.kwargs['messages'])
+        client.files.delete.assert_awaited_once_with('file-fixture', timeout=8)
+        with self.assertRaises(Failure) as refusal:
+            await self.app.extensions_media({'kind': 'audio'})
+        self.assertEqual(refusal.exception.code, 'FEATURE_DISABLED')

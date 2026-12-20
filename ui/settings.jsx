@@ -93,6 +93,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
         </select>
       </label>;
     })}
+    <p className="muted">原生文件理解目前接受 PDF。可选 Responses、OpenRouter 或中国内地百炼的 Qwen-Long／Qwen-Doc。列表没有对应模型时，在供应商中获取列表或补充官方标识。</p>
     <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>
     {feedback && <p className="text-ok" role="status">{feedback}</p>}
     <ErrorNotice message={problem} />
@@ -137,12 +138,15 @@ function Providers({ state, call, refresh }) {
 
   async function saveModel(pick) {
     if (!model.remote_id.trim()) throw new Error('请填写模型标识或从列表选择。');
+    const previous = state.models.find(item => item.id === model.id);
+    const codeChanged = previous && previous.remote_id !== model.remote_id.trim();
+    if (codeChanged && !await window.desktop.confirm('更换 API 模型标识', '更换后清除旧模型的能力声明和专项用途。', '请保存后重新核对能力并选择专项用途。')) return;
     const saved = await call('model.save', { ...model, provider_id: provider.id,
       context_limit: model.context_limit ? Number(model.context_limit) : null });
     if (pick) await call('model.purpose', { kind: 'chat', id: saved.id });
     setModel(saved);
     await refresh();
-    setMessage(pick ? '模型已设为主对话默认。' : '模型已保存。');
+    setMessage(pick ? '模型已设为主对话默认。' : codeChanged ? '模型已保存；请重新核对专项用途。' : '模型已保存。');
   }
 
   async function deleteProvider() {
@@ -152,6 +156,14 @@ function Providers({ state, call, refresh }) {
     const latest = await refresh();
     selectProvider(latest.providers[0] ?? newProvider);
     setMessage(value.cleanup_pending ? '已删除供应商，系统凭据仍待清理。' : '供应商已删除。');
+  }
+
+  async function deleteModel() {
+    if (!await window.desktop.confirm('删除模型', `删除「${modelLabel(model)}」？`, '该模型的快捷候选、用途和主动计划会一并移除。聊天记录保留。')) return;
+    await call('model.delete', { id: model.id, confirmed: true });
+    setModel(newModel);
+    await refresh();
+    setMessage('模型已删除。');
   }
 
   return (
@@ -204,7 +216,7 @@ function Providers({ state, call, refresh }) {
             <option value="">手工添加</option>
             {models.map(item => <option value={item.id} key={item.id}>{item.favorite ? '★ ' : ''}{modelLabel(item)} · {item.source}</option>)}
           </select></label>
-          <label>模型标识<input value={model.remote_id} maxLength={200} readOnly={Boolean(model.id)}
+          <label>模型标识<input value={model.remote_id} maxLength={200}
             onChange={e => modelField('remote_id', e.target.value)} disabled={busy} /></label>
           <label>模型展示名<input value={model.display_name ?? ''} maxLength={80} placeholder="留空时显示 API 模型标识"
             onChange={e => modelField('display_name', e.target.value)} disabled={busy} /></label>
@@ -234,10 +246,11 @@ function Providers({ state, call, refresh }) {
           </div></fieldset>
           <div className="inline-status"><ChevronsUpDown size={15} />
             {model.efforts.length || model.context_limit || model.temperature_supported || model.capabilities?.length ? '证据：用户声明。' : '能力状态：未验证。'}
-            视频需支持 video_url，PDF 需支持 Responses。
+            视频需支持 video_url。PDF 目前支持 Responses、OpenRouter 文件输入及百炼 Qwen-Long。
           </div>
           <div className="button-line">
             <button className="button" disabled={busy} onClick={() => work(() => saveModel(false))}>保存模型</button>
+            {model.id && <button className="button danger-text" disabled={busy} onClick={() => work(deleteModel)}>删除模型</button>}
             <button className="button button--primary" disabled={busy} onClick={() => work(() => saveModel(true))}>保存为主对话默认</button>
           </div>
         </>}

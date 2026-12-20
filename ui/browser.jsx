@@ -37,7 +37,7 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
   useEffect(() => { action('state'); }, []);
   useEffect(() => { onChange(state); }, [state]);
   async function share() {
-    if (await window.desktop.confirm('与 AI 一起使用', '与AI一起使用可能相互干扰，AI可能无法及时察觉更改', '操作前仍会显示确认请求。')) {
+    if (await window.desktop.confirm('与 AI 一起使用', '与AI一起使用可能相互干扰，AI可能无法及时察觉更改', '请避免同时操作同一个控件。')) {
       action('control', { command: 'shared' });
     }
   }
@@ -80,7 +80,7 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
     setPanel(panel === name ? '' : name); setQuery(''); setNotice(''); setProblem(''); setList([]);
     if (name === 'settings') setPrefs(state.settings);
   }
-  return <section className="browser-pane" hidden={!shown} aria-label="浏览器工作区">
+  return <section className={`browser-pane${state.aiActive ? ' browser-ai-active' : ''}`} hidden={!shown} aria-label="浏览器工作区">
     <div className="web-tabs">{state.tabs.map(t => <div className={t.id === tab?.id ? 'web-tab selected' : 'web-tab'} key={t.id}>
       <button className="ellipsis" title={t.title} onClick={() => action('select', { id:t.id })}>{t.title}</button>
       <IconButton label="关闭标签" icon={X} onClick={() => action('close',{id:t.id})} />
@@ -95,18 +95,20 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
         <button className="icon-button" aria-label="访问网页"><Search size={16}/></button>
       </form>
       <IconButton label="加入书签" icon={Star} disabled={!tab?.url} onClick={() => action('star')} />
-      {Object.entries({ bookmark: Bookmark, history: History, downloads: Download, settings: Settings2 }).map(([name,icon]) =>
+      <button className="web-library-button" aria-pressed={panel === 'bookmark'} onClick={() => toggle('bookmark')}><Bookmark size={15}/>书签</button>
+      <button className="web-library-button" aria-pressed={panel === 'history'} onClick={() => toggle('history')}><History size={15}/>历史记录</button>
+      {Object.entries({ downloads: Download, settings: Settings2 }).map(([name,icon]) =>
         <IconButton key={name} icon={icon} label={titles[name]} aria-pressed={panel === name} onClick={() => toggle(name)} />)}
     </div>
     <ErrorNotice message={problem} onClose={() => setProblem('')}/>
     {notice && <p className="text-ok" role="status">{notice}</p>}
-    {state.control && state.control !== 'idle' && <div className="web-control">
-      <strong>{state.control === 'paused' ? '已暂停' : state.control === 'shared' ? '共同使用中' : 'AI 操作已开启'}</strong>
+    {state.aiActive && <div className="web-control-layer"><div className="web-control" role="status">
+      <strong>{state.control === 'paused' ? 'Agent 已暂停' : state.control === 'shared' ? '共同使用中' : 'Agent 正在使用浏览器'}</strong>
       <button className="button button--small danger-text" onClick={() => action('control',{command:'stop'})}>终止 AI 使用</button>
       <button className="button button--small" onClick={() => action('control',{command:state.control === 'paused'?'resume':'pause'})}>{state.control === 'paused'?'继续 AI 使用':'暂停 AI 使用'}</button>
       <button className="button button--small" disabled={state.control !== 'running'} onClick={share}>与 AI 一起使用</button>
-    </div>}
-    <div className={`web-surface ${['running','shared'].includes(state.control) ? 'web-active':''}`} ref={site}>
+    </div></div>}
+    <div className={`web-surface ${state.aiActive ? 'web-active':''}`} ref={site}>
       {!panel && (!tab?.url || tab.error) && <div className="video-empty"><Globe2 size={36}/><h1>{tab?.error || (tab ? '新标签页' : '标签页已全部关闭')}</h1>
         <button className="button" onClick={() => address.current.focus()}>输入网址或搜索词</button></div>}
       {panel && <section className="web-library"><div className="section-divider"><h2>{titles[panel]}</h2><IconButton icon={X} label="返回网页" onClick={() => toggle(panel)} /></div>
