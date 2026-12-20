@@ -8,12 +8,16 @@ from pydantic import ValidationError
 
 from ..approvals import ApprovalService
 from ..annotations import AnnotationService
+from ..browser import BrowserAgentService
 from ..chat import ChatService
 from ..credentials import CredentialStore, MemoryCredentialStore
 from ..database import Database
 from ..diary import DiaryService
+from ..exporting import ExportService
+from ..memory import MemoryService
 from ..documents import DocumentService
 from ..errors import ServiceError
+from ..ocr import OcrService
 from ..permissions import PermissionService
 from ..processes import ProcessService
 from ..reader import ReaderService
@@ -21,6 +25,7 @@ from ..providers import ProviderService
 from ..schedule import ScheduleService
 from ..sessions import SessionService
 from ..tool_factory import build_tool_registry
+from ..video import VideoService
 from ..workspace import WorkspaceService
 
 
@@ -39,14 +44,21 @@ class RpcServer:
         self.schedule = ScheduleService(self.db)
         self.diary = DiaryService(self.db)
         self.annotations = AnnotationService(self.db)
-        self.reader = ReaderService(self.db, data_dir, self.workspace, self.annotations)
+        self.ocr = OcrService(self.db, credentials)
+        self.reader = ReaderService(self.db, data_dir, self.workspace, self.annotations, self.ocr)
+        self.video = VideoService(self.db, data_dir, self.workspace)
+        self.browser = BrowserAgentService(self.browser_action)
+        self.memory = MemoryService(self.db)
+        self.exporting = ExportService(self.sessions)
         self.registry = build_tool_registry(
             self.db, self.permissions, self.approvals, self.workspace,
-            self.documents, self.processes, self.schedule, self.diary, self.reader,
+            self.documents, self.processes, self.schedule, self.diary, self.reader, self.video, self.browser, self.memory,
         )
-        self.chat = ChatService(self.sessions, self.providers, self.registry, self.emit)
+        self.chat = ChatService(self.sessions, self.providers, self.registry, self.memory, self.emit)
         self.write_lock = asyncio.Lock()
         self.pending: set[asyncio.Task] = set()
+        self.ui_pending: dict[str, asyncio.Future] = {}
+        self.ui_sequence = 0
 
     async def start(self) -> None:
         await self.db.connect()
@@ -58,6 +70,14 @@ class RpcServer:
                 break
             try:
                 request = json.loads(line)
+                if not request.get("method") and request.get("id") in self.ui_pending:
+                    future = self.ui_pending.pop(request["id"])
+                    if not future.done():
+                        if "error" in request:
+                            future.set_exception(ServiceError("tool_failure", request["error"].get("message", "浏览器操作失败")))
+                        else:
+                            future.set_result(request.get("result"))
+                    continue
             except (json.JSONDecodeError, UnicodeDecodeError):
                 await self.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "无效的 JSON 请求"}})
                 continue
@@ -127,6 +147,16 @@ class RpcServer:
             "reader.undo": lambda: self.annotations.undo(params["documentId"]),
             "reader.redo": lambda: self.annotations.redo(params["documentId"]),
             "reader.render_combined": lambda: self.reader.render_combined(params["documentId"]),
+            "reader.make_searchable": lambda: self.reader.make_searchable(params["documentId"]),
+            "ocr.get_config": self.ocr.get_config,
+            "ocr.save_config": lambda: self.ocr.save_config(params["baseUrl"], params.get("token")),
+            "video.list": self.video.list,
+            "video.import": lambda: self.video.import_video(params["path"]),
+            "video.set_state": lambda: self.video.set_state(params["videoId"], params["positionMs"], params["durationMs"], params["playbackState"], params["volume"], params["playbackRate"]),
+            "video.current": lambda: self.video.current(params["videoId"]),
+            "memory.list": lambda: self.memory.list(params.get("sessionId")),
+            "memory.delete": lambda: self.memory.delete(params["memoryId"]),
+            "session.export": lambda: self.exporting.export_session(params["sessionId"], params["messageIds"], params["format"], params["path"]),
         }
         handler = handlers.get(method)
         if not handler:
@@ -135,6 +165,17 @@ class RpcServer:
         if hasattr(result, "__await__"):
             return await result
         return result
+
+    async def browser_action(self, action: str, payload: dict) -> dict:
+        self.ui_sequence += 1
+        request_id = f"ui_{self.ui_sequence}"
+        future = asyncio.get_running_loop().create_future()
+        self.ui_pending[request_id] = future
+        await self.write({"jsonrpc": "2.0", "id": request_id, "method": "browser.action", "params": {**payload, "action": action}})
+        try:
+            return await asyncio.wait_for(future, timeout=60)
+        finally:
+            self.ui_pending.pop(request_id, None)
 
     async def _read_schedule(self, event_id: str) -> dict:
         event = await self.schedule.get(event_id)

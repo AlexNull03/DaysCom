@@ -109,6 +109,17 @@ CREATE TABLE IF NOT EXISTS reader_annotation_meta (
     cursor INTEGER NOT NULL,
     version INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS video_instances (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    original_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_items (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS diary_revisions (
     id TEXT PRIMARY KEY,
     entry_id TEXT NOT NULL,

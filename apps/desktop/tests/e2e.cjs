@@ -26,6 +26,11 @@ function chunk(model, delta, finishReason) {
 
 async function startStub() {
   server = http.createServer((request, response) => {
+    if (request.method === 'GET' && !request.url.endsWith('/models')) {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end('<!doctype html><title>MVP Browser Test</title><h1>Browser Use Ready</h1><button>Test button</button>');
+      return;
+    }
     if (request.method === 'GET' && request.url.endsWith('/models')) {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ object: 'list', data: [{ id: 'test-model', object: 'model', created: 1, owned_by: 'test' }] }));
@@ -79,7 +84,7 @@ async function launch() {
     page.on('pageerror', (error) => console.error('[renderer:error]', error));
     await page.getByLabel('给 DaysCom 写消息').waitFor({ timeout: 20_000 });
     await page.getByRole('button', { name: '模型设置' }).click();
-    await page.getByLabel('Base URL').fill(baseUrl);
+    await page.getByLabel('Base URL', { exact: true }).fill(baseUrl);
     await page.getByLabel('API Key').fill('e2e-local-key');
     await page.getByLabel('模型 ID').fill('test-model');
     await page.getByRole('button', { name: '保存配置并从 API 获取模型' }).click();
@@ -190,9 +195,15 @@ async function launch() {
     await page.locator('.event-chip').filter({ hasText: 'M2 验收日程' }).waitFor();
     await page.getByRole('button', { name: '日记', exact: true }).click();
     await page.locator('.diary-list-item').filter({ hasText: 'M2 验收日记' }).waitFor();
+    await page.getByRole('button', { name: '浏览器', exact: true }).click();
+    await page.getByLabel('地址和搜索').fill(`${baseUrl}/page`);
+    await page.getByRole('button', { name: '访问', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="地址和搜索"]').value.includes('/page'));
+    const snapshot = await page.evaluate(() => window.daysCom.browserAction('snapshot'));
+    assert.ok(snapshot.text.includes('Browser Use Ready'));
     await application.close();
     application = null;
-    console.log('Electron E2E passed: M1 chat, M2 schedule/diary, M3 continuous reading, object transforms and annotation persistence');
+    console.log('Electron E2E passed: MVP chat, reading, schedule/diary and real Chromium navigation/snapshot passed');
   } catch (error) {
     if (page) {
       console.error('Failed Electron page:', page.url(), await page.locator('body').innerText());

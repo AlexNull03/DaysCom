@@ -6,16 +6,23 @@ import { SchedulePage } from './SchedulePage';
 import { DiaryPage } from './DiaryPage';
 import { FeatureAiControls } from './FeatureAiControls';
 import { ReaderPage } from './ReaderPage';
+import { VideoPage } from './VideoPage';
+import { BrowserPage } from './BrowserPage';
+import { BrowserAiControls } from './BrowserAiControls';
+import { ExportDialog } from './ExportDialog';
+import { MemoryDialog } from './MemoryDialog';
 
 const futureFeatures = [
-  { name: '阅读', enabled: true, id: 'reader' as const }, { name: '视频', enabled: false }, { name: '浏览器', enabled: false },
+  { name: '阅读', enabled: true, id: 'reader' as const }, { name: '视频', enabled: true, id: 'video' as const }, { name: '浏览器', enabled: true, id: 'browser' as const },
   { name: '日程', enabled: true, id: 'schedule' as const }, { name: '日记', enabled: true, id: 'diary' as const },
 ];
 
 export default function App() {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [activeFeature, setActiveFeature] = useState<'chat' | 'reader' | 'schedule' | 'diary'>('chat');
+  const [activeFeature, setActiveFeature] = useState<'chat' | 'reader' | 'video' | 'browser' | 'schedule' | 'diary'>('chat');
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [exportContext, setExportContext] = useState<{ session: SessionView; messages: ChatMessage[] } | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [templates, setTemplates] = useState<ProviderTemplate[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -159,7 +166,7 @@ export default function App() {
         {sessions.map((session) => <div key={session.id} className={`session-row ${session.id === sessionId ? 'active' : ''}`}>
           <button className="session-main" onClick={() => selectSession(session.id)}><span>{session.title}</span><small>{session.lastMessage || '开始一段新的对话'}</small></button>
           <button className="more-button" aria-label={`${session.title}的更多操作`} onClick={() => setMenuSession(menuSession === session.id ? '' : session.id)}>•••</button>
-          {menuSession === session.id && <div className="session-menu"><button onClick={() => sessionAction('rename', session)}>重命名</button><button onClick={() => sessionAction('archive', session)}>归档</button><button disabled title="M7 开放">导出</button><button className="danger" onClick={() => sessionAction('delete', session)}>删除</button></div>}
+          {menuSession === session.id && <div className="session-menu"><button onClick={() => sessionAction('rename', session)}>重命名</button><button onClick={() => sessionAction('archive', session)}>归档</button><button onClick={async () => { setExportContext({ session, messages: await window.daysCom.getMessages(session.id) }); setMenuSession(''); }}>导出</button><button className="danger" onClick={() => sessionAction('delete', session)}>删除</button></div>}
         </div>)}
       </div>
       <button className="profile-settings" onClick={() => setSettingsOpen(true)}><span className="avatar">我</span><span><strong>本地用户</strong><small>模型与配置</small></span><span>›</span></button>
@@ -187,7 +194,7 @@ export default function App() {
             }
           }} rows={3} />
           <div className="composer-toolbar">
-            <button className="toolbar-button" disabled title="M6 开放">记忆整理</button>
+            <button className="toolbar-button" onClick={() => setMemoryOpen(true)}>记忆整理</button>
             {activeProvider && <select aria-label="模型" value={activeProvider.selectedModelId || ''} onChange={(event) => switchModel(event.target.value, activeProvider.selectedReasoning)}>{activeProvider.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.externalModelId}>{model.displayName}</option>)}</select>}
             {activeModel && <select aria-label="思考强度" value={activeProvider?.selectedReasoning} onChange={(event) => activeProvider && switchModel(activeProvider.selectedModelId || '', event.target.value)}>{activeModel.reasoningOptions.map((option) => <option key={option}>{option}</option>)}</select>}
             <span className="context-count">上下文约 {contextTokens}</span>
@@ -197,20 +204,22 @@ export default function App() {
         </div>
         <p className="composer-hint">Enter 发送 · Shift + Enter 换行</p>
       </footer>
-    </main> : activeFeature === 'reader' ? <ReaderPage /> : activeFeature === 'schedule' ? <SchedulePage /> : <DiaryPage />}
+    </main> : activeFeature === 'reader' ? <ReaderPage /> : activeFeature === 'video' ? <VideoPage /> : activeFeature === 'browser' ? <BrowserPage /> : activeFeature === 'schedule' ? <SchedulePage /> : <DiaryPage />}
 
     <aside className="ai-sidebar">
       <header><span className="eyebrow">COMPANION</span><h3>陪伴设置</h3></header>
       {activeFeature === 'chat' ? <>
       <section className="ai-card"><div className="switch-row"><span><strong>AI 对话</strong><small>当前主聊天</small></span><span className="status-pill">已开启</span></div></section>
       <section className="ai-card"><div className="switch-row"><span><strong>主动聊天</strong><small>将在 M6 开放</small></span><span className="status-pill muted">关闭</span></div></section>
-      </> : <FeatureAiControls feature={activeFeature} />}
+      </> : activeFeature === 'browser' ? <BrowserAiControls /> : <FeatureAiControls feature={activeFeature} />}
       <label className="side-label">供应商<select value={activeProvider?.id || ''} onChange={(event) => switchProvider(event.target.value)}><option value="" disabled>未配置</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
       <div className="provider-detail"><span>模型</span><strong>{activeProvider?.selectedModelId || '未选择'}</strong><span>思考强度</span><strong>{activeProvider?.selectedReasoning || '默认'}</strong></div>
       <button className="secondary-button full-width" onClick={() => setSettingsOpen(true)}>管理供应商</button>
     </aside>
 
     {approval && <div className="dialog-backdrop"><section className="approval-dialog" role="alertdialog" aria-label="工具操作确认"><span className="eyebrow">APPROVAL</span><h3>允许这次工具操作吗？</h3><p>Agent 请求执行 <strong>{approval.toolName}</strong>。请检查参数，本次允许只对此调用生效。</p><pre>{JSON.stringify(approval.arguments, null, 2)}</pre><footer><button className="danger-button" onClick={async () => { await window.daysCom.resolveApproval(approval.approvalId, false); setApproval(null); }}>拒绝</button><button className="primary-button" onClick={async () => { await window.daysCom.resolveApproval(approval.approvalId, true); setApproval(null); }}>允许本次操作</button></footer></section></div>}
+    {exportContext && <ExportDialog session={exportContext.session} messages={exportContext.messages} onClose={() => setExportContext(null)} />}
+    {memoryOpen && <MemoryDialog onClose={() => setMemoryOpen(false)} />}
     {settingsOpen && <SettingsDialog providers={providers} templates={templates} onClose={() => setSettingsOpen(false)} onSaved={(updated, closeAfter) => { setProviders(updated); if (closeAfter) setSettingsOpen(false); }} />}
   </div>;
 }

@@ -18,6 +18,11 @@ PERMISSIONS = {
     "diary.read": {"label": "AI 读取日记", "description": "允许 Agent 读取未单独禁止 AI 访问的日记。", "enabled": True, "risk": "low"},
     "diary.write": {"label": "AI 写入日记", "description": "允许 Agent 以 AI 作者身份创建和修改日记。", "enabled": False, "risk": "medium"},
     "reader.read": {"label": "AI 伴读", "description": "允许 Agent 读取当前阅读页、正文和页面截图。", "enabled": True, "risk": "low"},
+    "reader.write": {"label": "扫描件文字识别", "description": "允许调用 MinerU 为扫描 PDF 创建文字层副本。", "enabled": True, "risk": "medium"},
+    "video.read": {"label": "AI 陪看", "description": "允许读取播放位置、截帧和裁剪视频副本。", "enabled": True, "risk": "medium"},
+    "browser.use": {"label": "Browser Use", "description": "允许 Agent 读取和控制内置浏览器页面。", "enabled": False, "risk": "high"},
+    "memory.read": {"label": "记忆读取", "description": "允许检索相关长期记忆。", "enabled": True, "risk": "low"},
+    "memory.write": {"label": "记忆写入", "description": "允许保存用户偏好和共同经历。", "enabled": True, "risk": "medium"},
 }
 
 

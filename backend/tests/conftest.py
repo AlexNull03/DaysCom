@@ -4,11 +4,14 @@ import pytest_asyncio
 
 from dayscom.approvals import ApprovalService
 from dayscom.annotations import AnnotationService
+from dayscom.browser import BrowserAgentService
 from dayscom.chat import ChatService
 from dayscom.credentials import MemoryCredentialStore
 from dayscom.database import Database
 from dayscom.diary import DiaryService
 from dayscom.documents import DocumentService
+from dayscom.ocr import OcrService
+from dayscom.memory import MemoryService
 from dayscom.permissions import PermissionService
 from dayscom.processes import ProcessService
 from dayscom.reader import ReaderService
@@ -16,6 +19,7 @@ from dayscom.providers import ProviderService
 from dayscom.schedule import ScheduleService
 from dayscom.sessions import SessionService
 from dayscom.tool_factory import build_tool_registry
+from dayscom.video import VideoService
 from dayscom.workspace import WorkspaceService
 
 
@@ -36,6 +40,7 @@ class ServiceBundle:
     diary: DiaryService
     reader: ReaderService
     annotations: AnnotationService
+    video: VideoService
     registry: object
 
     def __iter__(self):
@@ -68,12 +73,18 @@ async def services(tmp_path):
     schedule = ScheduleService(db)
     diary = DiaryService(db)
     annotations = AnnotationService(db)
-    reader = ReaderService(db, tmp_path, workspace, annotations)
-    registry = build_tool_registry(db, permissions, approvals, workspace, documents, processes, schedule, diary, reader)
-    chat = ChatService(sessions, providers, registry, emit)
+    ocr = OcrService(db, credentials)
+    reader = ReaderService(db, tmp_path, workspace, annotations, ocr)
+    video = VideoService(db, tmp_path, workspace)
+    async def unavailable_browser(_action, _payload):
+        raise RuntimeError("Browser UI unavailable in backend unit tests")
+    browser = BrowserAgentService(unavailable_browser)
+    memory = MemoryService(db)
+    registry = build_tool_registry(db, permissions, approvals, workspace, documents, processes, schedule, diary, reader, video, browser, memory)
+    chat = ChatService(sessions, providers, registry, memory, emit)
     bundle = ServiceBundle(
         db, credentials, providers, sessions, chat, events, permissions, approvals,
-        workspace, documents, processes, schedule, diary, reader, annotations, registry,
+        workspace, documents, processes, schedule, diary, reader, annotations, video, registry,
     )
     yield bundle
     await chat.close()

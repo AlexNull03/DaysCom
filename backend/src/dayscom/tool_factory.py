@@ -4,14 +4,17 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .approvals import ApprovalService
+from .browser import BrowserAgentService
 from .database import Database
 from .diary import DiaryService
+from .memory import MemoryService
 from .documents import DocumentService
 from .permissions import PermissionService
 from .processes import ProcessService
 from .reader import ReaderService
 from .schedule import ScheduleService
 from .tool_registry import ToolContext, ToolDefinition, ToolRegistry
+from .video import VideoService
 from .workspace import WorkspaceService
 
 
@@ -33,6 +36,9 @@ def build_tool_registry(
     schedule: ScheduleService,
     diary: DiaryService,
     reader: ReaderService,
+    video: VideoService,
+    browser: BrowserAgentService,
+    memory: MemoryService,
 ) -> ToolRegistry:
     registry = ToolRegistry(db, permissions, approvals)
 
@@ -86,4 +92,31 @@ def build_tool_registry(
     add("reader_capture_view", "截取当前原文与批注共同渲染的 PDF 页面为 PNG。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.capture_page(a["surfaceInstanceId"]))
     add("reader_get_edits", "读取文档的结构化手写、文本和图片批注，可按页码过滤。", "reader.read", schema({"documentId": text("阅读文档 ID"), "pageNumber": {"type": "integer", "minimum": 1}}, ["documentId"]), lambda a, c: reader.annotations.state(a["documentId"], a.get("pageNumber")))
     add("reader_render_combined", "把原 PDF 与所有批注合成为新 PDF，返回文件路径、版本和逐批注渲染警告。", "reader.read", schema({"documentId": text("阅读文档 ID")}, ["documentId"]), lambda a, c: reader.render_combined(a["documentId"]))
+    add("document_make_searchable", "使用 MinerU 为扫描 PDF 生成可检索文字层副本，保留处理前文件。", "reader.write", schema({"documentId": text("阅读文档 ID")}, ["documentId"]), lambda a, c: reader.make_searchable(a["documentId"]))
+    add("video_get_current_position", "读取用户当前视频播放位置、时长和播放状态。", "video.read", schema({"videoId": text("视频 ID")}, ["videoId"]), lambda a, c: video.current(a["videoId"]))
+    add("video_capture_frame", "按毫秒时间点截取视频画面帧。", "video.read", schema({"videoId": text("视频 ID"), "positionMs": {"type": "integer", "minimum": 0}}, ["videoId", "positionMs"]), lambda a, c: video.capture(a["videoId"], a["positionMs"]))
+    add("video_clip", "按起止毫秒裁剪视频副本，不修改源文件。", "video.read", schema({"videoId": text("视频 ID"), "startMs": {"type": "integer", "minimum": 0}, "endMs": {"type": "integer", "minimum": 1}}, ["videoId", "startMs", "endMs"]), lambda a, c: video.clip(a["videoId"], a["startMs"], a["endMs"]))
+    browser_actions = [
+        ("browser_list_tabs", "state", "列出浏览器标签、历史、书签和 AI 控制状态。"),
+        ("browser_new_tab", "new", "新建浏览器标签并导航到指定 URL 或搜索词。"),
+        ("browser_navigate", "navigate", "在当前标签导航到 URL 或搜索词。"),
+        ("browser_get_snapshot", "snapshot", "读取当前页面文本和可交互元素引用。"),
+        ("browser_click", "click", "点击快照中的元素引用。"),
+        ("browser_type", "type", "在快照中的输入元素填写文本。"),
+        ("browser_scroll", "scroll", "滚动当前页面。"),
+        ("browser_back", "back", "返回上一页。"),
+        ("browser_reload", "reload", "刷新当前页面。"),
+        ("browser_screenshot", "screenshot", "截取当前网页画面。"),
+    ]
+    for name, action, description in browser_actions:
+        parameters = schema({})
+        if action in {"new", "navigate"}:
+            parameters = schema({"url": text("URL 或搜索词")}, ["url"])
+        elif action in {"click", "type"}:
+            parameters = schema({"ref": text("快照元素引用"), "text": text("输入文本")}, ["ref"] + (["text"] if action == "type" else []))
+        elif action == "scroll":
+            parameters = schema({"x": {"type": "integer"}, "y": {"type": "integer"}})
+        add(name, description, "browser.use", parameters, lambda a, c, action=action: browser.call(action, a))
+    add("memory_search", "搜索与当前问题相关的长期记忆，返回摘要、层级和来源。", "memory.read", schema({"query": text("检索问题")}, ["query"]), lambda a, c: memory.search(a["query"], c.session_id))
+    add("memory_save", "保存用户明确表达的长期偏好、稳定事实或共同经历；不要保存琐碎寒暄。", "memory.write", schema({"summary": text("简洁记忆摘要"), "layer": {"type": "string", "enum": ["latest", "former1", "former2"]}, "importance": {"type": "number", "minimum": 0, "maximum": 1}, "sourceMessageIds": {"type": "array", "items": {"type": "string"}}}, ["summary"]), lambda a, c: memory.save(a["summary"], c.session_id, a.get("layer", "latest"), a.get("importance", 0.7), a.get("sourceMessageIds")))
     return registry

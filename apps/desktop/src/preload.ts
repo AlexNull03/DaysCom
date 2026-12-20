@@ -45,6 +45,23 @@ contextBridge.exposeInMainWorld('daysCom', {
   redoReaderAnnotation: (documentId: string) => invoke('reader:redo', { documentId }),
   renderReaderCombined: (documentId: string) => invoke('reader:render-combined', { documentId }),
   showFileInFolder: (path: string) => invoke('reader:show-file', { path }),
+  makeReaderSearchable: (documentId: string) => invoke('reader:make-searchable', { documentId }),
+  getOcrConfig: () => invoke('ocr:get-config'),
+  saveOcrConfig: (baseUrl: string, token?: string) => invoke('ocr:save-config', { baseUrl, token }),
+  chooseVideos: () => invoke('video:choose'),
+  listVideos: () => invoke('video:list'),
+  importVideo: (path: string) => invoke('video:import', { path }),
+  setVideoState: (videoId: string, positionMs: number, durationMs: number, playbackState: string, volume: number, playbackRate: number) => invoke('video:set-state', { videoId, positionMs, durationMs, playbackState, volume, playbackRate }),
+  getMediaUrl: (path: string) => invoke('media:url', { path }),
+  browserAction: (action: string, payload: Record<string, unknown> = {}) => invoke('browser:action', { action, ...payload }),
+  subscribeBrowser: (listener: (state: unknown) => void) => {
+    const wrapped = (_event: unknown, payload: unknown) => listener(payload);
+    ipcRenderer.on('browser:state', wrapped);
+    return () => ipcRenderer.removeListener('browser:state', wrapped);
+  },
+  listMemories: (sessionId?: string) => invoke('memory:list', { sessionId }),
+  deleteMemory: (memoryId: string) => invoke('memory:delete', { memoryId }),
+  exportSession: (sessionId: string, messageIds: string[], format: string) => invoke('session:export', { sessionId, messageIds, format }),
   subscribe: (listener: (event: unknown) => void) => {
     const wrapped = (_event: unknown, payload: unknown) => listener(payload);
     ipcRenderer.on('chat:event', wrapped);

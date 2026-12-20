@@ -12,6 +12,7 @@ export class PythonRpc extends EventEmitter {
   private nextId = 1;
   private buffer = '';
   private pending = new Map<string, PendingRequest>();
+  private uiHandler: ((method: string, params: any) => Promise<any>) | null = null;
 
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
     super();
@@ -43,6 +44,10 @@ export class PythonRpc extends EventEmitter {
     return new PythonRpc(child);
   }
 
+  setUiHandler(handler: (method: string, params: any) => Promise<any>): void {
+    this.uiHandler = handler;
+  }
+
   request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const id = `rpc_${this.nextId++}`;
     return new Promise<T>((resolve, reject) => {
@@ -72,6 +77,13 @@ export class PythonRpc extends EventEmitter {
       try {
         const message = JSON.parse(line);
         if (message.method === 'chat.event') this.emit('chat-event', message.params);
+        else if (message.method && message.id && this.uiHandler) {
+          void this.uiHandler(message.method, message.params).then((result) => {
+            this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`);
+          }).catch((error) => {
+            this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { message: error.message } })}\n`);
+          });
+        }
         if (message.id && this.pending.has(message.id)) {
           const request = this.pending.get(message.id)!;
           this.pending.delete(message.id);

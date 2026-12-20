@@ -4,12 +4,14 @@ import { useEffect, useState } from 'react';
 export function ToolSettings() {
   const [permissions, setPermissions] = useState<ToolPermission[]>([]);
   const [root, setRoot] = useState('');
+  const [ocrBase, setOcrBase] = useState('https://mineru.net/api/v4');
+  const [ocrToken, setOcrToken] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
-    void Promise.all([window.daysCom.listToolPermissions(), window.daysCom.getWorkspaceConfig()])
-      .then(([items, config]) => { setPermissions(items); setRoot(config.root); })
+    void Promise.all([window.daysCom.listToolPermissions(), window.daysCom.getWorkspaceConfig(), window.daysCom.getOcrConfig()])
+      .then(([items, config, ocr]) => { setPermissions(items); setRoot(config.root); setOcrBase(ocr.baseUrl); })
       .catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)));
   }, []);
 
@@ -34,8 +36,18 @@ export function ToolSettings() {
     }
   };
 
+  const saveOcr = async () => {
+    try {
+      await window.daysCom.saveOcrConfig(ocrBase, ocrToken || undefined);
+      setOcrToken('');
+      setMessage('MinerU 配置已保存。');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+
   return <div className="tool-settings">
     <label>Agent 工作目录<div className="inline-input"><input value={root} onChange={(event) => setRoot(event.target.value)} /><button className="secondary-button" onClick={saveRoot}>保存</button></div></label>
+    <label>MinerU Base URL<input value={ocrBase} onChange={(event) => setOcrBase(event.target.value)} /></label>
+    <label>MinerU Token<div className="inline-input"><input type="password" value={ocrToken} onChange={(event) => setOcrToken(event.target.value)} placeholder="留空保留已保存 Token" /><button className="secondary-button" onClick={saveOcr}>保存 OCR</button></div></label>
     <div className="permission-list">
       {permissions.map((permission) => <label className="permission-row" key={permission.key}>
         <input type="checkbox" checked={permission.enabled} onChange={(event) => toggle(permission.key, event.target.checked)} />

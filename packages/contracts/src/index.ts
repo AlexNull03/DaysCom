@@ -190,6 +190,27 @@ export interface AnnotationState {
   canRedo: boolean;
 }
 
+export interface VideoRecord {
+  id: string;
+  name: string;
+  sourcePath: string;
+  durationMs: number;
+  positionMs: number;
+  playbackState: string;
+  volume: number;
+  playbackRate: number;
+  updatedAt: string;
+}
+
+export interface BrowserState {
+  activeId: string;
+  aiState: 'off' | 'active' | 'paused' | 'collaborative';
+  tabs: { id: string; url: string; title: string; loading: boolean }[];
+  history: { url: string; title: string; visitedAt: string }[];
+  bookmarks: { id: string; url: string; title: string }[];
+  downloads: { path: string; state: string }[];
+}
+
 export interface DaysComApi {
   listProviders(): Promise<ProviderConfig[]>;
   listProviderTemplates(): Promise<ProviderTemplate[]>;
@@ -233,5 +254,18 @@ export interface DaysComApi {
   redoReaderAnnotation(documentId: string): Promise<AnnotationState>;
   renderReaderCombined(documentId: string): Promise<{ path: string; pageCount: number; version: number; warnings: string[] }>;
   showFileInFolder(path: string): Promise<void>;
+  makeReaderSearchable(documentId: string): Promise<{ path: string; textBlocks: number; document: ReaderDocument }>;
+  getOcrConfig(): Promise<{ baseUrl: string; tokenSet: boolean }>;
+  saveOcrConfig(baseUrl: string, token?: string): Promise<{ baseUrl: string; tokenSet: boolean }>;
+  chooseVideos(): Promise<string[]>;
+  listVideos(): Promise<VideoRecord[]>;
+  importVideo(path: string): Promise<VideoRecord>;
+  setVideoState(videoId: string, positionMs: number, durationMs: number, playbackState: string, volume: number, playbackRate: number): Promise<VideoRecord>;
+  getMediaUrl(path: string): Promise<string>;
+  browserAction(action: string, payload?: Record<string, unknown>): Promise<any>;
+  subscribeBrowser(listener: (state: BrowserState) => void): () => void;
+  listMemories(sessionId?: string): Promise<any[]>;
+  deleteMemory(memoryId: string): Promise<void>;
+  exportSession(sessionId: string, messageIds: string[], format: 'json' | 'txt' | 'markdown' | 'xlsx' | 'csv'): Promise<{ path: string; count: number } | null>;
   subscribe(listener: (event: ChatEvent) => void): () => void;
 }

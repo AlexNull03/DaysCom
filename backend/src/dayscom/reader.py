@@ -18,6 +18,7 @@ from .annotations import AnnotationService
 from .errors import ServiceError
 from .ids import new_id, now_iso
 from .models import CamelModel
+from .ocr import OcrService
 from .workspace import WorkspaceService
 
 
@@ -65,11 +66,12 @@ class ReaderService:
     TEXT_FORMATS = {".txt", ".md", ".markdown", ".html", ".htm"}
     IMAGE_FORMATS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 
-    def __init__(self, db: Database, data_dir: Path, workspace: WorkspaceService, annotations: AnnotationService):
+    def __init__(self, db: Database, data_dir: Path, workspace: WorkspaceService, annotations: AnnotationService, ocr: OcrService):
         self.db = db
         self.root = data_dir / "reader"
         self.workspace = workspace
         self.annotations = annotations
+        self.ocr = ocr
         self.instances: dict[str, ReaderInstance] = {}
 
     async def list(self) -> list[dict]:
@@ -259,6 +261,20 @@ class ReaderService:
             pdf.save(str(temporary))
         temporary.replace(output)
         return {"path": str(output), "pageCount": document.page_count, "version": state["version"], "warnings": warnings}
+
+    async def make_searchable(self, document_id: str) -> dict:
+        document = await self.get(document_id)
+        source = Path(document.normalized_pdf_path)
+        backup = source.with_name("pre-ocr.pdf")
+        if not backup.exists():
+            shutil.copy2(source, backup)
+        output = source.with_name("searchable.pdf")
+        result = await self.ocr.make_searchable(backup, output)
+        document.normalized_pdf_path = str(output)
+        document.ocr_status = "done"
+        document.updated_at = now_iso()
+        await self._put(document)
+        return {**result, "document": document.model_dump(by_alias=True)}
 
     async def _convert_office(self, source: Path, directory: Path) -> str:
         executable = os.environ.get("DAYS_COM_LIBREOFFICE") or shutil.which("soffice")
