@@ -222,7 +222,7 @@ function boundPosition(x, y, width, height, area) {
   return [snap(x, maxX), snap(y, maxY)];
 }
 
-export function VideoChat({ name, rows, draft, update, submit, run, stop, close, main }) {
+export function VideoChat({ scene = '视频', name, rows, draft, update, submit, run, stop, close, main }) {
   const [small, setSmall] = useState(false);
   const [point, setPoint] = useState(null);
   const panel = useRef(null);
@@ -244,7 +244,7 @@ export function VideoChat({ name, rows, draft, update, submit, run, stop, close,
     return () => observer.disconnect();
   }, []);
 
-  return <section className={small ? 'video-chat video-chat--small' : 'video-chat'} ref={panel} aria-label="视频对话"
+  return <section className={small ? 'video-chat video-chat--small' : 'video-chat'} ref={panel} aria-label={`${scene}对话`}
     style={point ? { left: point[0], top: point[1], right: 'auto', bottom: 'auto' } : undefined}>
     {!small && <header className="video-chat-head"
       onPointerDown={e => {
@@ -258,23 +258,23 @@ export function VideoChat({ name, rows, draft, update, submit, run, stop, close,
       }} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
       <strong className="ellipsis">{name}</strong>
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={main} />
-      <IconButton icon={Minus} label="最小化视频对话" onClick={() => { setSmall(true); setPoint(null); }} />
-      <IconButton icon={X} label="关闭视频对话" onClick={close} />
+      <IconButton icon={Minus} label={`最小化${scene}对话`} onClick={() => { setSmall(true); setPoint(null); }} />
+      <IconButton icon={X} label={`关闭${scene}对话`} onClick={close} />
     </header>}
-    {small && final && <button className="reply-preview" type="button" aria-label="展开视频回复" onClick={() => setSmall(false)}>{final}</button>}
+    {small && final && <button className="reply-preview" type="button" aria-label={`展开${scene}回复`} onClick={() => setSmall(false)}>{final}</button>}
     {!small && <div className="video-chat-rows" ref={scroll}>
-      {!rows.length && <p className="muted">可以问 DaysCom 当前播放时间。</p>}
+      {!rows.length && <p className="muted">{scene === '视频' ? '可以问 DaysCom 当前播放时间。' : '发送问题以开始对话。'}</p>}
       {rows.map(row => <div key={row.id} className="video-chat-row">
         <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>
         <p>{row.body || (row.status === 'streaming' ? '正在回复…' : row.error?.message || '回复已中断')}</p>
       </div>)}
     </div>}
     <form className="video-chat-input" onSubmit={e => { e.preventDefault(); if (draft.trim() && !run) submit(); }}>
-      {small && <IconButton icon={ArrowDownRight} label="展开视频对话" onClick={() => setSmall(false)} />}
-      <input value={draft} onChange={e => update(e.target.value)} aria-label="视频对话消息" placeholder="给 DaysCom 写消息…" maxLength="20000"
+      {small && <IconButton icon={ArrowDownRight} label={`展开${scene}对话`} onClick={() => setSmall(false)} />}
+      <input value={draft} onChange={e => update(e.target.value)} aria-label={`${scene}对话消息`} placeholder="给 DaysCom 写消息…" maxLength="20000"
         onKeyDown={e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />
       {run ? <button type="button" className="button button--small" onClick={stop}>停止</button> :
-        <button className="icon-button" aria-label="发送视频消息" disabled={!draft.trim()}><ArrowUp size={17} /></button>}
+        <button className="icon-button" aria-label={`发送${scene}消息`} disabled={!draft.trim()}><ArrowUp size={17} /></button>}
     </form>
   </section>;
 }

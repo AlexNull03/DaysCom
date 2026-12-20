@@ -16,6 +16,7 @@ let closeRequested = false;
 let profileEpoch = 0;
 let profileId = null;
 let reader;
+let browser;
 const video = new VideoSource({
   probe: path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe'),
   encode: path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe'),
@@ -40,6 +41,13 @@ function verify(event) {
 }
 
 function notify(value) {
+  if (value.event === 'browser.action') {
+    const owner = bridge;
+    const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
+    if (!browser || value.epoch !== profileEpoch) { reply({ failed: true }); return; }
+    browser.control.run(value).then(data => reply({ data })).catch(() => reply({ failed: true }));
+    return;
+  }
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
 }
 
@@ -51,6 +59,8 @@ function trustedFullscreen(contents, permission, details) {
 function connect() {
   profileEpoch = 0;
   profileId = null;
+  browser?.dispose();
+  browser = null;
   reader?.close();
   video.close();
   const venv = process.platform === 'win32'
@@ -124,7 +134,8 @@ if (!app.requestSingleInstanceLock()) {
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
       if (method === 'chat.send' || method === 'chat.retry') {
         const context = method === 'chat.send' && params.video ? video.snapshot(params.video, epoch) : null;
-        return bridge.send(method, { ...params, video: context }, epoch);
+        const web = method === 'chat.send' && params.web && browser?.view ? browser.control.grant() : null;
+        return bridge.send(method, { ...params, video: context, web }, epoch);
       }
       const result = await bridge.send(method, params, epoch);
       if (method === 'profile.activate' && result.ok && result.data.epoch !== profileEpoch) {
@@ -132,10 +143,28 @@ if (!app.requestSingleInstanceLock()) {
         reader.close();
         profileEpoch = result.data.epoch;
         profileId = result.data.profile;
+        browser?.dispose();
+        browser = null;
       }
       return result;
     });
 
+    ipcMain.handle('dayscom:browser', async (event, method, args, epoch) => {
+      verify(event);
+      if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '浏览会话已结束。' } };
+      try {
+        if (!browser) {
+          const { Browser } = require('./browser.cjs');
+          browser = new Browser(window, path.join(app.getPath('userData'), 'profiles-v1'), profileId,
+            data => notify({ event: 'browser', epoch, data }));
+        }
+        const data = await browser.action(method, args);
+        if (epoch !== profileEpoch) throw new Error('本机用户已切换。');
+        return { ok: true, data };
+      } catch (error) {
+        return { ok: false, error: { message: error.code ? '当前浏览器操作无法完成。' : error.message } };
+      }
+    });
     ipcMain.handle('dayscom:reader', async (event, operation, params, epoch) => {
       verify(event);
       if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '请先选择本机用户。' } };
@@ -235,6 +264,8 @@ if (!app.requestSingleInstanceLock()) {
       if (!closeRequested) return;
       closeRequested = false;
       if (ready === true) {
+        browser?.dispose();
+        browser = null;
         closeAllowed = true;
         app.quit();
       }

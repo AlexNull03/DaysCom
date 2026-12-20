@@ -21,6 +21,7 @@ class ToolContext:
     epoch: int
     role: str = "主智能体"
     allow_files: bool = True
+    web: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,11 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition("browser_action", "在已挂载的网页观察可见内容或按用户意图操作。需用户逐次确认。先 observe 获取目标。禁止操作登录与敏感信息。未授权返回 PERMISSION_DENIED。", "browser", {
+        "action": {"type":"string", "enum":["observe", "click", "scroll", "input", "select"], "description":"观察、点击、滚动、填写非敏感文本或选择"},
+        "target": {"type":"string", "description":"观察结果中的控件编号和名称，观察或滚动时填空字符串"},
+        "value": {"type":"string", "description":"普通文本、选项值、up 或 down，无内容时填空字符串"},
+    }),
     Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
     Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。需要用户确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
     Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。需确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
@@ -134,7 +140,9 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation == "video_position":
+            if definition.operation == "browser":
+                data = await self.browser(context, args, trace)
+            elif definition.operation == "video_position":
                 video = self.service.video_contexts.get(context.run_id)
                 if video is None:
                     raise Failure("PERMISSION_DENIED", "该回合没有授权的视频位置。")
@@ -187,6 +195,30 @@ class ToolExecution:
             # An already dispatched local write finishes before the profile can switch.
             await asyncio.gather(job, return_exceptions=True)
             raise
+
+    async def browser(self, context, args, trace):
+        grant = context.web
+        reading = args["action"] == "observe"
+        if not grant or not (grant["read"] if reading else grant["write"] and context.mode == "execute"):
+            raise Failure("PERMISSION_DENIED", "请在浏览器会话中单独授权本次查看或操作。")
+        if len(args["target"]) > 120 or len(args["value"]) > 500:
+            raise Failure("INVALID_ARGUMENT", "网页操作内容超出范围。")
+        await self.emit_approval(context, trace, "发送可见网页文字和控件" if reading else "操作当前网页", {
+            "external": context.provider["base_url"] if reading else grant["origin"],
+            "query": f'{grant["origin"]} · {args["action"]} {args["target"]} {args["value"]}',
+        })
+        future = asyncio.get_running_loop().create_future()
+        self.service.browser_requests[trace] = future
+        try:
+            self.service.emit("browser.action", trace=trace, grant=grant, args=args)
+            data = await asyncio.wait_for(future, 12)
+            if not data:
+                raise Failure("STALE_TARGET", "网页、权限或目标发生变化，请重新确认。")
+            return data
+        except TimeoutError:
+            raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None
+        finally:
+            self.service.browser_requests.pop(trace, None)
 
     async def search(self, context, args, trace):
         query = args.get("query", "").strip()

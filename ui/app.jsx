@@ -7,6 +7,7 @@ import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
 import Composer from './composer';
+import BrowserPane from './browser';
 import Settings from './settings';
 import { areas, Approval, Audit, Profiles, RightPanel, Sidebar, Workspace } from './panels';
 import { VideoChat, VideoPlayer } from './video';
@@ -80,6 +81,10 @@ export default function App() {
   const [rename, setRename] = useState(null);
   const [away, setAway] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [web, setWeb] = useState(null);
+  const [webBinding, setWebBinding] = useState('');
+  const [webChat, setWebChat] = useState(false);
+  const [browserUsed, setBrowserUsed] = useState(false);
   const [readerUsed, setReaderUsed] = useState(false);
   const [video, setVideo] = useState(null);
   const [videoBinding, setVideoBinding] = useState('');
@@ -274,6 +279,8 @@ export default function App() {
       clearChat();
       applyState(next);
       changeVideo(null);
+      setBrowserUsed(false);
+      setWeb(null); setWebBinding(''); setWebChat(false);
       setApprovals([]);
       setModal(null);
       setArea('chat');
@@ -333,6 +340,7 @@ export default function App() {
     if (row.id === R.current) await persistDraft();
     await call(`conversation.${action}`, { id: row.id, confirmed: true });
     const next = await refresh();
+    if (action === 'delete' && row.id === webBinding) { await webControl('stop'); setWebBinding(''); setWebChat(false); }
     if (action === 'delete' && row.id === videoBinding) {
       await changeVideoPermission(false);
       setVideoBinding('');
@@ -343,6 +351,23 @@ export default function App() {
       const other = next.conversations.find(item => !item.archived);
       if (other) await choose(other.id, { save: false });
     }
+  }
+
+  async function webControl(command) {
+    const response = await window.desktop.browser('control', { command }, state.epoch);
+    setWeb(unwrap(response));
+  }
+  function updateWeb(next) {
+    setWeb(next);
+    if (!next.tabs.length) { setWebBinding(''); setWebChat(false); }
+  }
+  async function attachWeb(id) {
+    if (webBinding && webBinding !== id) await webControl('stop');
+    if (!id) id = await newConversation();
+    else await choose(id);
+    if (!id) return;
+    setWebBinding(id); setWebChat(true); setArea('browser'); setModal(null);
+    if (!wide) setRight(false);
   }
 
   function changeVideo(asset) {
@@ -395,7 +420,7 @@ export default function App() {
   const showSettings = () => setModal('settings');
   const showUsers = () => setModal('users');
   const showAudit = async () => { setAudit(await call('tool.audit')); setModal('audit'); };
-  const openArea = id => { setArea(id); setSide(false); if (!wide) setRight(false); };
+  const openArea = id => { if (id === 'browser') setBrowserUsed(true); setArea(id); setSide(false); if (!wide) setRight(false); };
   const jump = async route => {
     if (route.startsWith('chat/')) { await choose(route.slice(5)); return; }
     if (route === 'chat' && R.current) { await persistDraft(); ++R.switchId; clearChat(); }
@@ -443,7 +468,7 @@ export default function App() {
     <div className={`workbench ${hiddenLeft && !compact ? 'hide-left' : ''} ${rightShown ? 'workbench--inspector' : ''}`}>
     {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
     <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
-      videoBinding={videoBinding}
+      videoBinding={videoBinding} webBinding={webBinding}
       create={direct(newConversation)} choose={id => choose(id, { focus: true }).catch(display)}
       menuAction={direct(menuAction)} user={user} openSettings={showSettings} openUsers={showUsers}
       show={side} close={() => compact ? setSide(false) : setHiddenLeft(true)} folded={folded} setFolded={setFolded} />
@@ -453,6 +478,7 @@ export default function App() {
         <button className="button" onClick={connect}><RefreshCw size={16} />重新连接</button></div>
         : connection === 'loading' || switching ? <div className="unavailable" role="status">正在打开工作台…</div>
         : area === 'home' ? <Home open={openArea} user={user} users={showUsers} settings={showSettings} />
+        : area === 'browser' ? (user ? null : <EmptyChat openUsers={showUsers} />)
         : area === 'video' || area === 'reader' ? null : area !== 'chat' ? <div className="unavailable"><h1>{activeArea[1]}</h1>
           <p>{['reader', 'video', 'browser'].includes(area) ? '将在内容陪伴批次开放。' : '将在日常生活批次开放。'}</p>
           <button className="button" type="button" onClick={() => setArea('chat')}><ChevronLeft size={16} />返回聊天</button></div>
@@ -494,6 +520,15 @@ export default function App() {
           submit={() => submit({ mode: 'ask', online: false }, null, true)} run={activeRun}
           stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
           close={() => setVideoChat(false)} main={() => setArea('chat')} />}
+      {connection === 'ready' && user && !switching && (browserUsed || area === 'browser') &&
+        <BrowserPane key={`web/${state.profile}`} epoch={state.epoch} shown={area === 'browser'}
+          onChange={updateWeb} overlay={Boolean(modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
+      {area === 'browser' && webChat && webBinding && webBinding === current && <div className="web-chat-dock">
+        <VideoChat scene="网页" name={conversation?.title ?? '网页对话'} rows={rows} draft={draft} update={setLocalDraft}
+          submit={() => submit({ mode: ['running','shared'].includes(web?.control) ? 'execute':'ask', online: false, web: true })}
+          run={activeRun} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
+          close={() => setWebChat(false)} main={() => setArea('chat')} />
+      </div>}
       <nav className="mobile-bar" aria-label="功能导航">
         {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
           onClick={() => openArea(id)}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></button>)}
@@ -502,6 +537,10 @@ export default function App() {
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
     <RightPanel shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
       openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
+      web={area === 'browser' && web ? { ...web, bound: state.conversations.find(c => c.id === webBinding),
+        change: direct(webControl), select: () => setModal('web-binding'),
+        chat: direct(() => webBinding ? attachWeb(webBinding) : setModal('web-binding')),
+        detach: direct(async () => { await webControl('stop'); setWebBinding(''); setWebChat(false); }) } : null}
       video={area === 'video' ? { asset: video, bound: state.conversations.find(item => item.id === videoBinding),
         reading: videoReading, changeReading: direct(changeVideoPermission), chat: openVideoChat,
         select: () => setModal('video-binding'), detach: direct(async () => {
@@ -515,6 +554,11 @@ export default function App() {
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}
+    {modal === 'web-binding' && web && <Modal title="选择浏览器会话" onClose={() => setModal(null)}>
+      <div className="video-binding-list">{state.conversations.filter(item => !item.archived).map(item =>
+        <button type="button" key={item.id} className="list-choice" onClick={direct(() => attachWeb(item.id))}>{item.title}</button>)}</div>
+      <button className="button button--primary" onClick={direct(() => attachWeb(null))}>新建并挂载</button>
+    </Modal>}
     {modal === 'video-binding' && video && <Modal title="选择视频会话" onClose={() => setModal(null)}>
       <div className="video-binding-list">
         {state.conversations.filter(item => !item.archived).map(item =>

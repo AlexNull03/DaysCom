@@ -1,0 +1,90 @@
+﻿// Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
+function interact(request) {
+  const visible = item => {
+    const rect = item.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
+      rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
+  };
+  const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"]'))
+    .filter(item => visible(item) && !item.disabled && !item.closest('form:has(input[type="password"])')).slice(0,80);
+  const label = item => (item.getAttribute('aria-label') || item.innerText || item.placeholder || item.title || '').trim().slice(0,90);
+  const controls = nodes.map((item,index) => ({ target: `${index + 1}:${label(item)}`, role: item.getAttribute('role') || item.tagName.toLowerCase() }));
+  if (request.action === 'observe') {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let text = '', examined = 0;
+    while (text.length < 7000 && walker.nextNode() && ++examined < 15000) {
+      const el = walker.currentNode.parentElement;
+      if (el && !el.closest('script,style,form,input,textarea,select,[contenteditable]') && visible(el)) {
+        text += ' ' + walker.currentNode.textContent.trim().slice(0,500);
+      }
+    }
+    return { title: document.title.slice(0,160), text, controls };
+  }
+  if (request.action === 'scroll') {
+    scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
+    return { scrolled: true };
+  }
+  const element = nodes[controls.findIndex(item => item.target === request.target)];
+  if (!element || !label(element)) return { error: '目标已变化，请重新查看页面。' };
+  if (request.action === 'click') element.click();
+  else if (request.action === 'input' && element.matches('input[type=text],input[type=search],textarea')) {
+    element.focus();
+    element.value = request.value;
+    element.dispatchEvent(new Event('input',{ bubbles: true }));
+  } else if (request.action === 'select' && element.tagName === 'SELECT' && [...element.options].some(o => o.value === request.value)) {
+    element.value = request.value;
+    element.dispatchEvent(new Event('change',{ bubbles: true }));
+  } else return { error: '此控件不支持该操作。' };
+  return { action: request.action, target: request.target };
+}
+
+class PageControl {
+  constructor(browser) {
+    this.browser = browser;
+    this.state = 'idle';
+    this.read = false;
+    this.generation = 0;
+  }
+
+  change(command) {
+    const active = ['running','shared'].includes(this.state);
+    if (command === 'read') this.read = !this.read;
+    else if (command === 'stop') { this.state = 'idle'; this.read = false; }
+    else if (command === 'start' && this.state === 'idle') this.state = 'running';
+    else if (command === 'pause' && active) this.state = 'paused';
+    else if (command === 'resume' && this.state === 'paused') this.state = 'running';
+    else if (command === 'shared' && active) this.state = 'shared';
+    else throw new Error('当前状态无法执行该操作。');
+    this.generation++;
+  }
+
+  grant() {
+    const tab = this.browser.tabs.get(this.browser.id);
+    if (!tab?.url || tab.error || this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
+    return { id: tab.id, generation: this.generation, origin: new URL(tab.url).origin,
+      read: this.read, write: ['running','shared'].includes(this.state) };
+  }
+
+  async run(request) {
+    // The approval dialog temporarily detaches the native view. Wait for React to restore its bounds.
+    for (let attempt = 0; !this.browser.view && attempt < 20 && !this.browser.disposed; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const current = this.grant();
+    const tab = this.browser.tabs.get(this.browser.id);
+    const approved = request.grant;
+    if (!this.browser.view || !tab || !current || current.id !== approved.id || current.origin !== approved.origin ||
+        current.generation !== approved.generation || this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('当前网页未显示或授权已变化。');
+    const args = request.args;
+    if (!['observe','scroll','click','input','select'].includes(args.action)) throw new Error('未知操作。');
+    if (args.action === 'observe' ? !current.read : !current.write) throw new Error('请检查网页读取和操作权限。');
+    const wc = tab.view.webContents;
+    if (wc.isLoading() || wc.getURL() !== tab.url) throw new Error('请等待网页加载完成。');
+    const code = `(${interact.toString()})(${JSON.stringify(args)})`;
+    const result = await wc.executeJavaScriptInIsolatedWorld(999, [{ code }]);
+    if (result.error) throw new Error(result.error);
+    if (args.action === 'observe' && this.grant()?.generation !== approved.generation) throw new Error('已停止读取。');
+    return result;
+  }
+}
+module.exports = { PageControl };

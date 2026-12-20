@@ -27,6 +27,11 @@ await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
 
 const recorded = [];
 const mock = createServer(async (req, res) => {
+  if (req.url === '/example') {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p>');
+    return;
+  }
   if (req.url === '/v1/models') {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ object: 'list', data: [{ object: 'model', id: 'dayscom-test-model', created: 0, owned_by: 'fixture' }] }));
@@ -65,6 +70,15 @@ const mock = createServer(async (req, res) => {
     event({}, 'tool_calls');
     end();
     return;
+  }
+  if (prompt.includes('读取页面测试')) {
+    const data = payload.messages.findLast(m => m.role === 'tool');
+    if (!data) {
+      event({ tool_calls: [{ index: 0, id: 'observe-page', type: 'function', function: { name: 'browser_action', arguments: JSON.stringify({action:'observe',target:'',value:''}) } }] });
+      event({}, 'tool_calls'); end(); return;
+    }
+    const answer = JSON.parse(data.content);
+    event({ content: answer.ok ? answer.data.text.trim() : answer.error.code }); event({}, 'stop'); end(); return;
   }
   if (prompt.includes('播放位置')) {
     const data = payload.messages.findLast(m => m.role === 'tool');
@@ -303,6 +317,45 @@ try {
   await get('聊天').click();
   await input.fill('保留的草稿');
 
+  await get('浏览器').click();
+  const address = page.getByRole('textbox', { name: '网址或搜索词' });
+  await address.fill(new URL('/example', base).href);
+  await address.press('Enter');
+  await show('本机试验页面');
+  const web = app.context().pages().find(p => p.url().endsWith('/example'));
+  assert.ok(web);
+  assert.equal(await web.evaluate(() => typeof window.desktop), 'undefined');
+  await web.getByLabel('示例表单').fill('浏览器输入');
+  await get('打开网页对话').click();
+  await page.getByRole('dialog', { name:'选择浏览器会话' }).getByRole('button', { name: '界面和工具联调' }).click();
+  await page.getByLabel('AI 阅读界面').click();
+  await page.getByLabel('Browser Use · 操作网页').click();
+  await get('暂停 AI 使用').click();
+  await get('继续 AI 使用').click();
+  await get('与 AI 一起使用').click();
+  await show('共同使用中');
+  await page.getByLabel('网页对话消息').fill('读取页面测试');
+  await get('发送网页消息').click();
+  await show('发送可见网页文字和控件');
+  await get('允许本次').click();
+  await show('真实 Chromium 页面');
+  await get('终止 AI 使用').click();
+  await get('关闭网页对话').click();
+  await get('加入书签').click();
+  await show('已加入书签。');
+  await get('新建标签页').click();
+  await get('书签').click();
+  await page.locator('.web-record').first().waitFor();
+  await get('返回网页').click();
+  await get('历史记录').click();
+  await page.locator('.web-record').first().waitFor();
+  await get('返回网页').click();
+  await get('关闭标签').click();
+  await get('恢复关闭的标签页').click();
+  await show('本机试验页面');
+  await get('聊天').click();
+  await input.waitFor();
+  await input.fill('保留的草稿');
   const cdp = await page.context().newCDPSession(page);
   for (const [width, height] of [[1440,900],[1280,720],[1024,768],[768,1024],[390,844]]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 1 });
