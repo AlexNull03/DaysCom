@@ -1,71 +1,62 @@
-# 本地密钥与私有会话档案：禁止提交、上传或在日志中输出
-/key/
-/keys/
-/dev_prompts/
-**/*.key
-**/*.pem
-**/*.p12
-**/*.pfx
+# 本机私有：所有层级均排除，不把真实配置写入示例
+key/
+keys/
+dev_prompts/
 .env
 .env.*
 !.env.example
-**/secrets.json
-**/credentials.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.cer
+*.crt
+*.jks
+*.keystore
+secrets.json
+credentials.json
+*.local.json
+*.local.yaml
 
-# Build and local binary/tool bundles
-/build/
-/packaging/dist/
-/packaging/work/
-/ffmpeg/
+# 用户内容、运行状态和诊断
+/data/
+/user-data/
+/workspace/
+/tmp/
+/local-data/
+/playwright-report/
+/test-results/
+*.sqlite*
+*.db
+*.db-*
+*.log
+*.dmp
 
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
+# 依赖、缓存与打包输出（不屏蔽根目录 ffmpeg）
+node_modules/
 .venv/
 venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.cache/
+.turbo/
 .coverage
 htmlcov/
-*.egg-info/
-
-# Node / React / Electron
-node_modules/
+coverage/
+build/
 dist/
 dist-*/
 out/
 release/
 artifacts/
-*.log
-npm-debug.log*
-pnpm-debug.log*
-yarn-debug.log*
-
-# 本地数据与运行产物
-/data/
-/user-data/
-/workspace/
-/tmp/
-*.sqlite
-*.sqlite3
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-
-# 操作系统与编辑器
+packaging/work/
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
-.idea/
-.vscode/
 *.swp
 *.swo
-
-# 测试与构建缓存
-coverage/
-playwright-report/
-test-results/
-.cache/
-.turbo/

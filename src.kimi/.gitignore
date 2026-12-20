@@ -1,0 +1,71 @@
+# 本地密钥与私有会话档案：禁止提交、上传或在日志中输出
+/key/
+/keys/
+/dev_prompts/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+.env
+.env.*
+!.env.example
+**/secrets.json
+**/credentials.json
+
+# Build and local binary/tool bundles
+/build/
+/packaging/dist/
+/packaging/work/
+/ffmpeg/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node / React / Electron
+node_modules/
+dist/
+dist-*/
+out/
+release/
+artifacts/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# 本地数据与运行产物
+/data/
+/user-data/
+/workspace/
+/tmp/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 操作系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 测试与构建缓存
+coverage/
+playwright-report/
+test-results/
+.cache/
+.turbo/
