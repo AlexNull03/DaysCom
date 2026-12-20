@@ -1,0 +1,13 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('desktop', {
+  request: (method, params, epoch) => ipcRenderer.invoke('dayscom:request', method, params, epoch),
+  chooseWorkspace: (epoch) => ipcRenderer.invoke('dayscom:workspace', epoch),
+  confirm: (title, message, detail) => ipcRenderer.invoke('dayscom:confirm', title, message, detail),
+  closeReady: (ready) => ipcRenderer.invoke('dayscom:close-ready', ready),
+  subscribe: (listener) => {
+    const forward = (_event, data) => listener(data);
+    ipcRenderer.on('dayscom:event', forward);
+    return () => ipcRenderer.removeListener('dayscom:event', forward);
+  },
+});

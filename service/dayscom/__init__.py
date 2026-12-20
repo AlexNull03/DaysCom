@@ -1,0 +1,1 @@
+"""DaysCom desktop application service."""

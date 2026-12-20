@@ -1,0 +1,101 @@
+import React, { useState } from 'react';
+import { ArrowUp, ChevronDown, Ellipsis, Globe2, SlidersHorizontal, Square, Star } from 'lucide-react';
+import { effortLabels } from './api';
+import { IconButton, Popup } from './controls';
+
+export default function Composer({ draft, setDraft, input, state, model, select, send, stop, activeRun,
+  sending, active, configured, openSettings, usage, estimate }) {
+  const [open, setOpen] = useState(null);
+  const [mode, setMode] = useState('ask');
+  const [online, setOnline] = useState(false);
+  const [maxTokens, setMaxTokens] = useState('');
+  const [temperature, setTemperature] = useState('');
+  const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id);
+  const candidates = visibleModels.length ? visibleModels : state.models;
+  const contextValue = `上下文 ${usage?.input ?? (estimate ? `≈${estimate}` : '—')}${model?.context_limit ? ` / ${model.context_limit}` : ''}`;
+  const composeOptions = () => ({ mode, online,
+    max_tokens: maxTokens ? Number(maxTokens) : null,
+    temperature: model?.temperature_supported && temperature ? Number(temperature) : null });
+
+  function submit(event) {
+    event?.preventDefault();
+    if (draft.trim() && !activeRun && !sending) {
+      setOpen(null);
+      send(composeOptions());
+    }
+  }
+
+  function keyDown(event) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      submit();
+    }
+  }
+
+  return <form className="composer" onSubmit={submit} aria-label="消息输入">
+    <textarea ref={input} value={draft} aria-label="给 DaysCom 写消息" placeholder="给 DaysCom 写消息…"
+      disabled={!active} maxLength={20000} rows={3} onChange={e => setDraft(e.target.value)} onKeyDown={keyDown} />
+    <div className="composer-tools">
+      <div className="tool-buttons">
+        <button type="button" className="toolbar-button memory-button" disabled title="记忆整理在 C 批次启用">记忆整理</button>
+        <Popup name="model" label={<><span>模型</span><span className="muted toolbar-value">· {model?.remote_id ?? '默认'}</span></>}
+          open={open} setOpen={setOpen} className="model-popup">
+          <span className="popup-title">本次使用的模型</span>
+          {candidates.map(item => <button key={item.id} type="button" title={item.remote_id}
+            aria-pressed={model?.id === item.id} onClick={() => { select(item.id); setTemperature(''); setOpen(null); }}>
+            {item.favorite && <Star size={13} />}<span className="ellipsis">{item.remote_id}</span>
+          </button>)}
+          <button type="button" onClick={() => { setOpen(null); openSettings(); }}>配置模型与收藏</button>
+        </Popup>
+        <Popup name="effort" label={<><span>思考</span><span className="muted toolbar-value">· {effortLabels[model?.effort] ?? '默认'}</span></>}
+          open={open} setOpen={setOpen} className="optional-popup">
+          <span className="popup-title">当前模型的思考强度</span>
+          {!model?.efforts.length && <p className="popup-note">当前模型尚未配置思考候选。</p>}
+          {model && <button type="button" onClick={() => { select(model.id, null); setOpen(null); }}>随模型默认</button>}
+          {model?.efforts.map(value => <button key={value} type="button" aria-pressed={model.effort === value}
+            onClick={() => { select(model.id, value); setOpen(null); }}>{effortLabels[value]}</button>)}
+        </Popup>
+        <span className="context-meter" title={usage ? '上次完整回复的服务商输入量' : '按已加载文字 UTF-8 字节近似估算'}>
+          {contextValue}
+        </span>
+        <Popup name="parameters" label={<><SlidersHorizontal size={16} /><span className="sr-only">附加参数</span></>}
+          open={open} setOpen={setOpen} className="more-popup">
+          <span className="popup-title">附加参数</span>
+          <label>输出上限<input value={maxTokens} min="16" max="16000" type="number" placeholder="4096"
+            onChange={e => setMaxTokens(e.target.value)} /></label>
+          {model?.temperature_supported && <label>温度<input value={temperature} step="any" min="0" max="2" type="number"
+            placeholder="模型默认" onChange={e => setTemperature(e.target.value)} /></label>}
+          <button type="button" onClick={() => { setMaxTokens(''); setTemperature(''); }}>恢复默认</button>
+        </Popup>
+        <button className={online ? 'toolbar-button toggled' : 'toolbar-button'} type="button"
+          aria-pressed={online} onClick={() => setOnline(!online)}><Globe2 size={16} /><span>联网</span></button>
+        <Popup name="mode" label={<><span>{mode === 'ask' ? '提问' : '执行'}</span><ChevronDown size={14} /></>}
+          open={open} setOpen={setOpen} className="mode-popup">
+          <button type="button" aria-pressed={mode === 'ask'} onClick={() => { setMode('ask'); setOpen(null); }}>提问 · 只读和回答</button>
+          <button type="button" aria-pressed={mode === 'execute'} onClick={() => { setMode('execute'); setOpen(null); }}>执行 · 可申请写入</button>
+        </Popup>
+        <Popup name="extras" open={open} setOpen={setOpen} className="compact-popup"
+          label={<><Ellipsis size={17} /><span className="sr-only">更多输入设置</span></>}>
+          <span className="popup-title">记忆整理 · 待接入</span>
+          <label>思考强度<select value={model?.effort ?? ''} disabled={!model?.efforts.length}
+            onChange={e => select(model.id, e.target.value || null)}>
+            <option value="">随模型默认</option>
+            {model?.efforts.map(value => <option key={value} value={value}>{effortLabels[value]}</option>)}
+          </select></label>
+          <span className="popup-title">{contextValue}</span>
+          <label>输出上限<input value={maxTokens} min="16" max="16000" type="number" placeholder="4096"
+            onChange={e => setMaxTokens(e.target.value)} /></label>
+          {model?.temperature_supported && <label>温度<input value={temperature} step="any" min="0" max="2" type="number"
+            placeholder="模型默认" onChange={e => setTemperature(e.target.value)} /></label>}
+          <label>提问模式<select value={mode} onChange={e => setMode(e.target.value)}>
+            <option value="ask">提问 · 只读和回答</option><option value="execute">执行 · 可申请写入</option>
+          </select></label>
+        </Popup>
+      </div>
+      {activeRun ? <IconButton icon={Square} label="停止回复" className="send-button" onClick={stop} /> :
+        <button className="icon-button send-button" type="submit" aria-label="发送消息" title="发送消息"
+          disabled={!active || !draft.trim() || sending}><ArrowUp size={21} /></button>}
+    </div>
+    {active && !configured && <div className="composer-note"><button type="button" onClick={openSettings}>配置模型</button>后即可发送消息。</div>}
+  </form>;
+}

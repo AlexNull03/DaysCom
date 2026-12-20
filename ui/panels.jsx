@@ -1,0 +1,201 @@
+import React, { useState } from 'react';
+import {
+  Archive, ArrowLeft, BookOpen, CalendarDays, ChevronDown, ChevronsUpDown, CircleUserRound, ClipboardList,
+  Compass, Ellipsis, Film, FolderOpen, Folder, MessageSquare, NotebookPen, PanelLeftClose, Plus, Search,
+  Settings2, ShieldCheck, Sparkles, Trash2, Pencil, X, FileText, Download, ArchiveRestore, Box,
+} from 'lucide-react';
+import { ErrorNotice, IconButton, Modal, Popup } from './controls';
+import { shortDate, unwrap } from './api';
+
+export const areas = [
+  ['chat', '聊天', MessageSquare], ['reader', '阅读', BookOpen], ['video', '视频', Film],
+  ['browser', '浏览器', Compass], ['calendar', '日程', CalendarDays], ['diary', '日记', NotebookPen],
+];
+
+export function Brand() {
+  return <div className="brand"><span className="brand-icon"><Sparkles size={18} strokeWidth={2} /></span>
+    <span>DaysCom</span></div>;
+}
+
+export function Sidebar({ state, area, setArea, current, create, choose, menuAction, user, openSettings,
+  openUsers, show, close, folded, setFolded }) {
+  const [query, setQuery] = useState('');
+  const [archived, setArchived] = useState(false);
+  const [menu, setMenu] = useState(null);
+  const rows = state.conversations.filter(row => Boolean(row.archived) === archived &&
+    row.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  return <aside className={`sidebar ${show ? 'sidebar--open' : ''}`} aria-label="会话与功能">
+    <div className="sidebar-brand"><Brand /><IconButton icon={PanelLeftClose} label="关闭侧栏" onClick={close} /></div>
+    <nav className="nav-items" aria-label="功能">
+      {areas.map(([id, label, Icon]) => <button key={id} type="button" title={label}
+        className={area === id ? 'nav-item nav-item--active' : 'nav-item'} aria-current={area === id ? 'page' : undefined}
+        onClick={() => { setArea(id); close(); }}><Icon size={17} strokeWidth={1.65} /><span>{label}</span>
+      </button>)}
+    </nav>
+    <div className="sessions">
+      <div className="sessions-title">
+        <button type="button" className="fold-button" onClick={() => setFolded(!folded)} aria-expanded={!folded}>
+          <ChevronDown size={15} className={folded ? 'arrow-folded' : ''} />会话
+        </button>
+        <IconButton label="新建会话" icon={Plus} onClick={create} disabled={!user} />
+      </div>
+      {!folded && <>
+        <label className="session-search"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)}
+          aria-label="查找会话" placeholder="查找会话" /></label>
+        <div className="session-list">
+          {rows.map(row => <div key={row.id} className={current === row.id ? 'session-row active' : 'session-row'}>
+            <button className="session-choice" aria-current={current === row.id ? 'page' : undefined}
+              title={row.title} onClick={() => choose(row.id)}><MessageSquare size={14} /><span>{row.title}</span></button>
+            <Popup name={row.id} className="session-popup" label={<><Ellipsis size={16} /><span className="sr-only">会话菜单 {row.title}</span></>}
+              open={menu} setOpen={setMenu}>
+              <button type="button" onClick={() => { setMenu(null); menuAction('rename', row); }}><Pencil size={14} />重命名</button>
+              <button type="button" onClick={() => { setMenu(null); menuAction('archive', row); }}>
+                {archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}{archived ? '恢复会话' : '归档'}
+              </button>
+              <button type="button" disabled title="导出将在 D 批次开放"><Download size={14} />导出</button>
+              <button className="danger-text" type="button" onClick={() => { setMenu(null); menuAction('delete', row); }}>
+                <Trash2 size={14} />删除
+              </button>
+            </Popup>
+          </div>)}
+          {!rows.length && <p className="session-empty">{query ? '没有匹配的会话' : archived ? '尚无归档会话' : '尚无会话'}</p>}
+        </div>
+        <button className="archive-link" type="button" aria-pressed={archived} onClick={() => setArchived(!archived)}>
+          {archived ? <ArrowLeft size={15} /> : <Archive size={15} />}{archived ? '返回会话' : '归档会话'}
+        </button>
+      </>}
+    </div>
+    <div className="sidebar-footer">
+      <button className="account" type="button" onClick={openUsers}>
+        <span className="avatar">{user?.name.slice(0, 1) ?? <CircleUserRound size={18} />}</span>
+        <span className="account-text"><strong>{user?.name ?? '本机用户'}</strong><small>{user ? '切换用户' : '创建或选择用户'}</small></span>
+        <ChevronsUpDown size={15} />
+      </button>
+      <IconButton icon={Settings2} label="模型与服务配置" className="settings-button" onClick={openSettings} disabled={!user} />
+    </div>
+  </aside>;
+}
+
+export function Profiles({ profiles, current, switchUser, createUser, close }) {
+  const [name, setName] = useState('');
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run(action) {
+    setBusy(true); setProblem('');
+    try { await action(); }
+    catch (error) { setProblem(error.message); }
+    finally { setBusy(false); }
+  }
+  return <Modal title="本机用户" onClose={close}>
+    {profiles.length > 0 && <div className="profile-list">
+      {profiles.map(profile => <button key={profile.id} type="button" className="list-choice" disabled={busy}
+        onClick={() => run(() => switchUser(profile.id))}><span className="avatar">{profile.name.slice(0, 1)}</span>
+        <span>{profile.name}</span>{current === profile.id && <small className="muted">当前用户</small>}</button>)}
+    </div>}
+    <form className="profile-form" onSubmit={e => { e.preventDefault(); if (name.trim()) run(() => createUser(name)); }}>
+      <label>新用户名称<input value={name} maxLength={40} onChange={e => setName(e.target.value)} disabled={busy} /></label>
+      <button className="button button--primary" disabled={!name.trim() || busy}>创建用户</button>
+    </form>
+    <p className="muted">每位用户有独立的会话、配置与凭据。</p>
+    <ErrorNotice message={problem} />
+  </Modal>;
+}
+
+export function Workspace({ state, call, refresh, close }) {
+  const [path, setPath] = useState('');
+  const [content, setContent] = useState(null);
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run(action) {
+    setBusy(true); setProblem('');
+    try { await action(); }
+    catch (error) { setProblem(error.message); }
+    finally { setBusy(false); }
+  }
+  const open = (next, operation) => run(async () => {
+    const data = await call('workspace.action', { operation, path: next });
+    setPath(next); setContent({ type: operation, data });
+  });
+  return <Modal title="工作区" onClose={close} wide>
+    <div className="workspace-top"><FolderOpen size={19} /><span>{state.workspace || '未选择工作目录'}</span></div>
+    <div className="button-line">
+      <button className="button" type="button" disabled={busy} onClick={() => run(async () => {
+        const value = unwrap(await window.desktop.chooseWorkspace(state.epoch));
+        if (value) { setContent(null); setPath(''); await refresh(); }
+      })}>选择目录</button>
+      <button className="button" type="button" disabled={busy || !state.workspace} onClick={() => open('.', 'list')}>浏览目录</button>
+      <button className="button" type="button" disabled={busy || !state.workspace} onClick={() => run(async () => {
+        await call('workspace.clear'); await refresh(); setContent(null); setPath('');
+      })}>撤销目录授权</button>
+    </div>
+    {content && <div className="file-view">
+      <div className="file-path"><IconButton icon={ArrowLeft} label="返回上一级" onClick={() => {
+        const parent = path.replaceAll('\\', '/').split('/').slice(0, -1).join('/');
+        open(parent || '.', 'list');
+      }} disabled={busy || path === '.'} /><code>{path}</code></div>
+      {content.type === 'list' && <>
+        {content.data.entries.map(item => {
+          const Icon = item.directory ? Folder : FileText;
+          return <button className="list-choice" key={item.name} disabled={busy} onClick={() =>
+            open(path === '.' ? item.name : `${path}/${item.name}`, item.directory ? 'list' : 'read')}>
+            <Icon size={16} /><span>{item.name}</span></button>;
+        })}
+        {!content.data.entries.length && <p className="muted">此目录没有可读条目。</p>}
+        {content.data.truncated && <p className="muted">仅显示前 200 项。</p>}
+      </>}
+      {content.type === 'read' && <><pre>{content.data.text}</pre>{content.data.truncated && <p>显示内容已截断。</p>}
+        {content.data.note && <p className="muted">{content.data.note}</p>}</>}
+    </div>}
+    <p className="muted">智能体访问目录前需要你的确认。提问模式只能申请读权限。</p>
+    <ErrorNotice message={problem} />
+  </Modal>;
+}
+
+export function Approval({ approval, decide }) {
+  const { details } = approval;
+  return <Modal title="确认工具操作" onClose={() => decide(false)}>
+    <p className="approval-title">{approval.title}</p>
+    {details.location && <p className="approval-detail"><FolderOpen size={16} />{details.location}</p>}
+    {details.paths?.map(path => <code className="approval-path" key={path}>{path}</code>)}
+    {details.external && <p className="approval-detail">发送到 {details.external}</p>}
+    {details.query && <pre className="approval-preview">{details.query}</pre>}
+    {details.content != null && <><p>{details.overwrite ? '将覆盖原文件的全部文本。' : '写入内容'}</p>
+      <pre className="approval-preview">{details.content}</pre></>}
+    <div className="button-line justify-end"><button autoFocus className="button" onClick={() => decide(false)}>拒绝</button>
+      <button className="button button--primary" onClick={() => decide(true)}>允许本次</button></div>
+  </Modal>;
+}
+
+export function Audit({ log, close }) {
+  return <Modal title="工具记录" onClose={close}>
+    {log.length ? <ul className="audit-list">{log.map(entry => <li key={entry.id}>
+      <strong>{entry.tool}</strong><small>{shortDate(entry.occurred)} · {entry.role}</small>
+      <code>{entry.code}</code>
+    </li>)}</ul> : <p className="muted">还没有工具操作。</p>}
+  </Modal>;
+}
+
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit }) {
+  return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
+    <div className="inspector-header"><h2>本会话</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
+    <div className="inspector-content">
+      <section className="inspector-section">
+        <h3><Box size={16} /> 模型</h3>
+        {model ? <><strong className="wrap">{model.remote_id}</strong>
+          <p>{provider?.name} · {provider?.has_key ? '已配置凭据' : '待配置凭据'}</p></> :
+          <p>配置服务和模型后即可开始聊天。</p>}
+        <button className="button button--small" type="button" onClick={openSettings} disabled={!state.profile}>模型与服务</button>
+      </section>
+      <section className="inspector-section">
+        <h3><ShieldCheck size={16} /> 工具权限</h3>
+        <p>读取或写入工作区需要本次确认。</p>
+        <button className="inspector-row" type="button" disabled={!state.profile} onClick={workspace}>
+          <FolderOpen size={16} /><span>工作区</span><small>{state.workspace ? '已选择' : '未选择'}</small>
+        </button>
+        <button className="inspector-row" type="button" disabled={!state.profile} onClick={audit}>
+          <ClipboardList size={16} /><span>工具记录</span>
+        </button>
+      </section>
+    </div>
+  </aside>;
+}

@@ -1,0 +1,427 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ArrowDown, ArrowUpRight, ArrowRight, ChevronLeft, CircleAlert, Copy, Menu, PanelRight, RefreshCw,
+  RotateCcw, Sparkles, SquarePen, UserRound,
+} from 'lucide-react';
+import { request, shortDate } from './api';
+import { ErrorNotice, IconButton, Modal } from './controls';
+import Composer from './composer';
+import Settings from './settings';
+import { areas, Approval, Audit, Profiles, RightPanel, Sidebar, Workspace } from './panels';
+
+const blank = { epoch: 0, profile: null, profiles: [], providers: [], models: [], templates: [], conversations: [], runs: [] };
+
+function Message({ row, retry }) {
+  const [copied, setCopied] = useState(false);
+  const mine = row.role === 'user';
+  return <article className={`message ${mine ? 'message--user' : ''}`} aria-label={mine ? '你' : 'DaysCom'}>
+    <div className={mine ? 'message-avatar avatar-user' : 'message-avatar avatar-ai'}>
+      {mine ? <UserRound size={15} /> : <Sparkles size={16} />}
+    </div>
+    <div className="message-content">
+      <div className="message-meta"><strong>{mine ? '你' : 'DaysCom'}</strong>
+        {row.created && <time dateTime={row.created}>{shortDate(row.created)}</time>}</div>
+      {row.body && <div className="message-text">{row.body}</div>}
+      {row.status === 'streaming' && <span className="streaming" role="status">正在回复<span>…</span></span>}
+      {['failed', 'cancelled', 'interrupted'].includes(row.status) && <div className="message-problem">
+        <CircleAlert size={15} /><span>{row.error?.message ?? (row.status === 'cancelled' ? '已停止回复' : '上次回复中断')}</span>
+        {retry && <button className="quiet-button" type="button" onClick={retry}><RotateCcw size={14} />重试</button>}
+      </div>}
+      {row.body && <button type="button" className="quiet-button copy-button" onClick={async () => {
+        try { await navigator.clipboard.writeText(row.body); setCopied(true); }
+        catch { setCopied(false); }
+      }}><Copy size={14} />{copied ? '已复制' : '复制'}</button>}
+    </div>
+  </article>;
+}
+
+const prompts = ['我想把今天的思绪理一理', '陪我聊聊最近在读的书', '一起想想周末可以做些什么'];
+
+function EmptyChat({ user, configured, openUsers, openSettings, suggest }) {
+  return <div className="empty-chat">
+    <span className="empty-mark"><Sparkles size={28} strokeWidth={1.6} /></span>
+    <h1>{user ? '今天想聊点什么？' : '欢迎来到 DaysCom'}</h1>
+    <p>{user ? '从此刻想说的事开始。' : '创建本机用户，保存属于你的会话和配置。'}</p>
+    {!user ? <button className="button button--primary" onClick={openUsers}>选择本机用户 <ArrowRight size={16} /></button>
+      : !configured ? <button className="button" onClick={openSettings}>配置模型与服务 <ArrowUpRight size={16} /></button>
+      : <div className="suggestions">{prompts.map(prompt => <button type="button" key={prompt} onClick={() => suggest(prompt)}>
+        {prompt}<ArrowUpRight size={15} /></button>)}</div>}
+  </div>;
+}
+
+export default function App() {
+  const [state, setState] = useState(blank);
+  const [connection, setConnection] = useState('loading');
+  const [current, setCurrent] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [before, setBefore] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [area, setArea] = useState('chat');
+  const [side, setSide] = useState(false);
+  const [folded, setFolded] = useState(false);
+  const [right, setRight] = useState(null);
+  const [wide, setWide] = useState(() => matchMedia('(min-width: 1120px) and (min-aspect-ratio: 1/1)').matches);
+  const [modal, setModal] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [sending, setSending] = useState(false);
+  const [approvals, setApprovals] = useState([]);
+  const [audit, setAudit] = useState([]);
+  const [rename, setRename] = useState(null);
+  const [away, setAway] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const refs = useRef({ epoch: 0, current: null, revision: 0, draft: '', saved: '', switchId: 0,
+    sending: false, follow: true, loading: false, persisted: Promise.resolve() });
+  const scroller = useRef(null);
+  const input = useRef(null);
+  const R = refs.current;
+  const user = state.profiles.find(profile => profile.id === state.profile);
+  const model = state.models.find(item => item.id === state.selected_model);
+  const provider = state.providers.find(item => item.id === model?.provider_id);
+  const configured = Boolean(model && provider?.has_key);
+  const rightShown = right ?? wide;
+  const conversation = state.conversations.find(item => item.id === current);
+  const activeRun = state.runs.find(item => item.conversation_id === current);
+  const latest = rows.at(-1);
+  const call = (method, data, epoch = R.epoch) => request(method, data, epoch);
+
+  function display(error) { setNotice(error.message || String(error)); }
+
+  function applyState(next) {
+    R.epoch = next.epoch;
+    setState(next);
+  }
+
+  async function refresh() {
+    const epoch = R.epoch;
+    const next = await call('state');
+    if (R.epoch === epoch) setState(next);
+    return next;
+  }
+
+  function setLocalDraft(value, revision = R.revision, saved = R.saved) {
+    R.draft = value;
+    R.revision = revision;
+    R.saved = saved;
+    setDraft(value);
+  }
+
+  function persistDraft() {
+    const id = R.current;
+    const epoch = R.epoch;
+    R.persisted = R.persisted.catch(() => {}).then(async () => {
+      if (R.current !== id || R.epoch !== epoch || !id || R.draft === R.saved) return;
+      const body = R.draft;
+      const value = await call('conversation.draft', { id, body, revision: R.revision }, epoch);
+      if (R.current === id && R.epoch === epoch) {
+        R.revision = value.revision;
+        R.saved = body;
+      }
+    });
+    return R.persisted;
+  }
+
+  useEffect(() => {
+    if (!current || !state.profile) return;
+    const timer = setTimeout(() => persistDraft().catch(display), 220);
+    return () => clearTimeout(timer);
+  }, [draft, current, state.profile]);
+
+  function focusComposer() {
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+  }
+
+  function clearChat() {
+    R.current = null;
+    setCurrent(null);
+    setRows([]);
+    setBefore(null);
+    setLocalDraft('', 0, '');
+    setAway(false);
+  }
+
+  async function choose(id, { save = true, focus = false } = {}) {
+    const seq = ++R.switchId;
+    if (save) await persistDraft();
+    const data = await call('conversation.messages', { id });
+    if (seq !== R.switchId) return;
+    R.current = id;
+    R.follow = true;
+    setAway(false);
+    setCurrent(id);
+    setRows(data.messages);
+    setBefore(data.before);
+    setLocalDraft(data.conversation.draft, data.conversation.draft_rev, data.conversation.draft);
+    setArea('chat');
+    setSide(false);
+    if (focus) focusComposer();
+  }
+
+  async function reloadChat(id) {
+    const epoch = R.epoch;
+    const seq = R.switchId;
+    const payload = await call('conversation.messages', { id }, epoch);
+    if (R.current !== id || R.epoch !== epoch || R.switchId !== seq) return;
+    setRows(previous => {
+      if (!previous.length || !payload.messages.length) return payload.messages;
+      const cutoff = payload.messages[0].ordinal;
+      return [...previous.filter(item => item.ordinal && item.ordinal < cutoff), ...payload.messages];
+    });
+    if (R.draft === R.saved) setLocalDraft(payload.conversation.draft, payload.conversation.draft_rev, payload.conversation.draft);
+  }
+
+  async function connect() {
+    setConnection('loading');
+    setNotice('');
+    try {
+      const hello = await request('hello');
+      if (hello.version !== 1) throw new Error('桌面与本地服务的协议版本不同。');
+      if (!hello.profile) {
+        clearChat();
+        applyState({ ...blank, ...hello });
+      } else {
+        const next = await request('state', {}, hello.epoch);
+        applyState(next);
+        const id = next.conversations.find(item => !item.archived)?.id;
+        if (id) await choose(id, { save: false });
+      }
+      setConnection('ready');
+    } catch {
+      setConnection('offline');
+      setNotice('无法连接本地服务。检查 Python 环境和依赖后重试。');
+    }
+  }
+
+  useEffect(() => {
+    const unsubscribe = window.desktop.subscribe(value => {
+      if (value.event === 'before-close') {
+        persistDraft().then(() => window.desktop.closeReady(true)).catch(async error => {
+          const confirmed = await window.desktop.confirm('退出 DaysCom', '有草稿尚未保存。仍要退出吗？', error.message);
+          await window.desktop.closeReady(confirmed);
+        }).catch(display);
+        return;
+      }
+      if (value.event === 'disconnect') {
+        ++R.switchId;
+        setConnection('offline');
+        setApprovals([]);
+        setNotice('本地服务连接中断。恢复后可继续查看已经保存的消息。');
+        return;
+      }
+      if (value.epoch !== R.epoch) return;
+      if (value.event === 'approval') {
+        setApprovals(previous => [...previous, value]);
+      } else if (value.event === 'approval.closed') {
+        setApprovals(previous => previous.filter(item => item.approval_id !== value.approval_id));
+      } else if (value.event === 'chat.delta' && value.conversation_id === R.current) {
+        setRows(previous => previous.map(item => item.id === value.id && item.status === 'streaming'
+          ? { ...item, body: item.body + value.delta } : item));
+      } else if (value.event === 'chat.finished') {
+        setState(previous => ({ ...previous, runs: previous.runs.filter(item => item.id !== value.run_id) }));
+        if (value.conversation_id === R.current) {
+          setRows(previous => previous.map(item => item.id === value.id ?
+            { ...item, status: value.status, body: value.body, error: value.error, usage: value.usage } : item));
+          if (R.sending) return;
+          reloadChat(value.conversation_id).catch(display);
+        }
+      }
+    });
+    connect();
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    const layout = matchMedia('(min-width: 1120px) and (min-aspect-ratio: 1/1)');
+    const change = event => { setWide(event.matches); setRight(null); };
+    layout.addEventListener('change', change);
+    return () => layout.removeEventListener('change', change);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (R.follow && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [rows]);
+
+  async function switchUser(id) {
+    await persistDraft();
+    ++R.switchId;
+    setSwitching(true);
+    try {
+      const next = await request('profile.activate', { id });
+      clearChat();
+      applyState(next);
+      setApprovals([]);
+      setModal(null);
+      setArea('chat');
+      setSide(false);
+      setRight(null);
+      const last = next.conversations.find(item => !item.archived);
+      if (last) await choose(last.id, { save: false });
+    } finally { setSwitching(false); }
+  }
+
+  async function createUser(name) {
+    const profile = await request('profile.create', { name });
+    await switchUser(profile.id);
+  }
+
+  async function newConversation() {
+    if (!user) { setModal('users'); return null; }
+    await persistDraft();
+    const value = await call('conversation.new');
+    await refresh();
+    await choose(value.id, { save: false, focus: true });
+    return value.id;
+  }
+
+  async function submit(options, retryId = null) {
+    if (R.sending || !R.current) return;
+    if (!configured) { setModal('settings'); return; }
+    R.sending = true;
+    setSending(true);
+    setNotice('');
+    const id = R.current, body = R.draft, epoch = R.epoch;
+    try {
+      await persistDraft();
+      const setup = { ...options, id, model_id: model.id, effort: model.effort };
+      const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
+        await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
+      if (R.current === id && R.epoch === epoch && !retryId) {
+        const nextDraft = R.draft === body ? '' : R.draft;
+        setLocalDraft(nextDraft, response.draft_revision, '');
+        if (nextDraft) await persistDraft();
+      }
+      await Promise.all([reloadChat(id), refresh()]);
+      if (response.status === 'running') focusComposer();
+    } catch (error) { display(error); }
+    finally {
+      R.sending = false; setSending(false);
+      if (R.current === id && R.epoch === epoch) reloadChat(id).catch(display);
+    }
+  }
+
+  async function menuAction(action, row) {
+    if (action === 'rename') { setRename(row); setModal('rename'); return; }
+    if (action === 'delete' && !await window.desktop.confirm('删除会话', `删除「${row.title}」？`,
+      '此操作不可撤销。该会话中的消息、草稿和仍在进行的回复会被移除。')) return;
+    if (row.id === R.current) await persistDraft();
+    await call(`conversation.${action}`, { id: row.id, confirmed: true });
+    const next = await refresh();
+    if (R.current === row.id && action === 'delete') {
+      ++R.switchId; clearChat();
+      const other = next.conversations.find(item => !item.archived);
+      if (other) await choose(other.id, { save: false });
+    }
+  }
+
+  async function olderMessages() {
+    const id = R.current;
+    if (R.loading || !before) return;
+    R.loading = true;
+    const view = scroller.current;
+    const oldHeight = view.scrollHeight, oldTop = view.scrollTop;
+    R.follow = false;
+    try {
+      const data = await call('conversation.messages', { id, before });
+      if (R.current !== id) return;
+      setRows(currentRows => [...data.messages, ...currentRows]);
+      setBefore(data.before);
+      requestAnimationFrame(() => { if (scroller.current === view) view.scrollTop = oldTop + view.scrollHeight - oldHeight; });
+    } finally { R.loading = false; }
+  }
+
+  const showSettings = () => setModal('settings');
+  const showUsers = () => setModal('users');
+  const showAudit = async () => { setAudit(await call('tool.audit')); setModal('audit'); };
+  const openArea = id => setArea(id);
+  const activeArea = areas.find(entry => entry[0] === area);
+  const ActiveIcon = activeArea[2];
+  const approval = approvals[0];
+  const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
+  const usage = [...rows].reverse().find(row => row.usage)?.usage;
+  const onScroll = () => {
+    const element = scroller.current;
+    R.follow = element.scrollHeight - element.clientHeight - element.scrollTop < 100;
+    setAway(!R.follow);
+  };
+  const direct = action => (...args) => Promise.resolve(action(...args)).catch(display);
+
+  return <div className={`workbench ${rightShown ? 'workbench--inspector' : ''}`}>
+    {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
+    <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
+      create={direct(newConversation)} choose={id => choose(id, { focus: true }).catch(display)}
+      menuAction={direct(menuAction)} user={user} openSettings={showSettings} openUsers={showUsers}
+      show={side} close={() => setSide(false)} folded={folded} setFolded={setFolded} />
+    <main className="main-pane">
+      <header className="main-header">
+        <div className="header-leading"><IconButton icon={Menu} label="打开会话抽屉" className="drawer-button" onClick={() => setSide(true)} />
+          <span className="header-context"><ActiveIcon size={17} />{activeArea[1]}</span>
+          {area === 'chat' && conversation && <><span className="header-slash">/</span>
+            <h2 className="header-title" title={conversation.title}>{conversation.title}</h2></>}
+        </div>
+        <div className="header-actions">
+          <IconButton icon={SquarePen} label="创建新会话" onClick={direct(newConversation)} disabled={connection !== 'ready'} />
+          <IconButton icon={PanelRight} label={rightShown ? '收起会话设置' : '会话设置'}
+            aria-expanded={rightShown} onClick={() => setRight(!rightShown)} />
+        </div>
+      </header>
+      {notice && <div className="notice-holder"><ErrorNotice message={notice} onClose={() => setNotice('')} /></div>}
+      {connection === 'offline' ? <div className="unavailable"><CircleAlert size={30} /><h1>本地连接已断开</h1>
+        <button className="button" onClick={connect}><RefreshCw size={16} />重新连接</button></div>
+        : connection === 'loading' || switching ? <div className="unavailable" role="status">正在打开工作台…</div>
+        : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
+          <p>{['reader', 'video', 'browser'].includes(area) ? '将在内容陪伴批次开放。' : '将在日常生活批次开放。'}</p>
+          <button className="button" type="button" onClick={() => setArea('chat')}><ChevronLeft size={16} />返回聊天</button></div>
+        : <>
+          <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
+            {rows.length ? <div className="transcript">
+              {before && <button className="button earlier" onClick={direct(olderMessages)}>加载更早消息</button>}
+              {rows.map(row => <Message key={row.id} row={row} retry={row.id === latest?.id && row.run_id && !activeRun
+                ? () => submit({ mode: 'ask', online: false }, row.run_id) : null} />)}
+            </div> : <EmptyChat user={user} configured={configured} openUsers={showUsers} openSettings={showSettings}
+              suggest={direct(async text => {
+                const id = R.current || await newConversation();
+                if (id) { setLocalDraft(text); focusComposer(); }
+              })} />}
+          </div>
+          {user && <div className="composer-wrap">
+            {away && rows.length > 0 && <button type="button" className="button latest" onClick={() => {
+              scroller.current.scrollTop = scroller.current.scrollHeight;
+              R.follow = true; setAway(false);
+            }}><ArrowDown size={15} />回到最新</button>}
+            {!current ? <button className="button button--primary start-chat" onClick={direct(newConversation)}>
+              <SquarePen size={16} />新建会话</button> :
+              <Composer key={state.profile} draft={draft} setDraft={setLocalDraft} input={input} state={state} model={model}
+                select={direct(async (id, effort) => { await call('model.select', { id, ...(effort !== undefined ? { effort } : {}) }); await refresh(); })}
+                send={submit} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
+                activeRun={activeRun} sending={sending} active={Boolean(current)} configured={configured}
+                openSettings={showSettings} usage={usage} estimate={estimate} />}
+          </div>}
+        </>}
+      <nav className="mobile-bar" aria-label="功能导航">
+        {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
+          onClick={() => openArea(id)}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></button>)}
+      </nav>
+    </main>
+    {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
+    <RightPanel shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
+      openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)} />
+    {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} switchUser={switchUser} createUser={createUser}
+      close={() => setModal(null)} />}
+    {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
+    {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
+    {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}
+    {modal === 'rename' && rename && <Modal title="重命名会话" onClose={() => setModal(null)}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        call('conversation.rename', { id: rename.id, title: rename.title })
+          .then(() => refresh()).then(() => setModal(null)).catch(display);
+      }}><label>会话名称<input autoFocus value={rename.title} maxLength={120}
+        onChange={event => setRename({ ...rename, title: event.target.value })} /></label>
+      <div className="button-line justify-end"><button className="button button--primary" disabled={!rename.title.trim()}>保存名称</button></div></form>
+    </Modal>}
+    {approval && <Approval key={approval.approval_id} approval={approval}
+      decide={direct(async approved => {
+        await call('tool.decide', { approval_id: approval.approval_id, approved });
+        setApprovals(currentItems => currentItems.filter(item => item.approval_id !== approval.approval_id));
+      })} />}
+  </div>;
+}

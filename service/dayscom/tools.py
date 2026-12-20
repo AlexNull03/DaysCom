@@ -1,0 +1,211 @@
+import asyncio
+import json
+from dataclasses import dataclass
+
+from agents import FunctionTool
+
+from .errors import Failure, result
+from .storage import identifier, now
+from .workspace import checked_execute, preview, workspace_root
+
+
+@dataclass
+class ToolContext:
+    service: object
+    run_id: str
+    mode: str
+    online: bool
+    provider: dict
+    client: object
+    model: str
+    epoch: int
+    role: str = "主智能体"
+    allow_files: bool = True
+
+
+@dataclass(frozen=True)
+class Definition:
+    name: str
+    description: str
+    operation: str
+    fields: dict
+
+
+PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
+DEFINITIONS = (
+    Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。需要用户确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
+    Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。需确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
+    Definition("workspace_mkdir", "在选定工作区创建目录。仅执行模式且用户确认。父目录必须存在。", "mkdir", {"path": PATH}),
+    Definition("workspace_write", "写入 UTF-8 文本或生成新的 DOCX、PPTX、PDF，也可将代码保存为待审文件。最多 20,000 字符。执行模式且需确认。富文本不覆盖。", "write",
+               {"path": PATH, "text": {"type": "string", "description": "完整内容。PPTX 中每页首行为标题，换页用 form feed。"},
+                "overwrite": {"type": "boolean", "description": "是否允许覆盖已存在的 UTF-8 文本。"}}),
+    Definition("workspace_move", "在选定工作区内移动文件且不覆盖目标。执行模式且需确认。目标变更返回 STALE_TARGET。", "move",
+               {"path": PATH, "destination": {**PATH, "description": "工作区内尚不存在的目标文件路径。"}}),
+    Definition("workspace_delete", "永久删除工作区单个文件或空目录。执行模式且需用户确认。不会递归删除。", "delete", {"path": PATH}),
+    Definition("net_provider_search", "经用户同意用已配置供应商实际联网检索公开信息。需开启本轮联网。返回文本和网页引用，接口未配置时返回 CONFIG_REQUIRED。", "search",
+               {"query": {"type": "string", "description": "不包含本地私有内容的公开搜索问题，最多 500 字符。"}}),
+)
+
+WRITES = {"write", "move", "delete", "mkdir"}
+
+
+def build_tools():
+    def register(definition):
+        async def invoke(wrapper, raw):
+            try:
+                if len(raw) > 100_000:
+                    raise ValueError()
+                args = json.loads(raw)
+                if not isinstance(args, dict) or args.keys() != definition.fields.keys():
+                    raise ValueError()
+                expected_types = {"string": str, "boolean": bool}
+                for name, field in definition.fields.items():
+                    if type(args[name]) is not expected_types[field["type"]]:
+                        raise ValueError()
+            except (ValueError, TypeError):
+                return json.dumps(result(error=Failure("INVALID_ARGUMENT", "工具参数与定义不符。")), ensure_ascii=False)
+            response = await wrapper.context.service.tools.invoke(wrapper.context, definition, args)
+            return json.dumps(response, ensure_ascii=False)
+
+        return FunctionTool(
+            name=definition.name, description=definition.description + " 返回 ok、data、error 和脱敏诊断编号。",
+            params_json_schema={"type": "object", "properties": definition.fields,
+                                "required": list(definition.fields), "additionalProperties": False},
+            on_invoke_tool=invoke,
+        )
+    return [register(definition) for definition in DEFINITIONS]
+
+
+@dataclass
+class Approval:
+    run_id: str
+    epoch: int
+    decision: asyncio.Future
+
+
+class ToolExecution:
+    def __init__(self, service):
+        self.service = service
+        self.pending = {}
+        self.lock = asyncio.Lock()
+
+    def emit_approval(self, context, trace, title, details):
+        approval = Approval(context.run_id, self.service.epoch, asyncio.get_running_loop().create_future())
+        self.pending[trace] = approval
+        self.service.emit("approval", approval_id=trace, run_id=context.run_id, title=title, details=details)
+
+        async def wait():
+            try:
+                approved = await asyncio.wait_for(approval.decision, timeout=120)
+                if not approved:
+                    raise Failure("PERMISSION_DENIED", "用户拒绝了本次工具调用。")
+            except TimeoutError:
+                raise Failure("APPROVAL_EXPIRED", "确认已过期，请重新申请。") from None
+            finally:
+                self.pending.pop(trace, None)
+                self.service.emit("approval.closed", approval_id=trace, run_id=context.run_id)
+        return wait()
+
+    def decide(self, approval_id, approved):
+        action = self.pending.get(approval_id)
+        if not action or action.epoch != self.service.epoch or action.decision.done():
+            raise Failure("APPROVAL_EXPIRED", "该操作已处理或过期。")
+        action.decision.set_result(approved is True)
+        return {"answered": True}
+
+    def audit(self, context, name, trace, decision, code):
+        if context.epoch != self.service.epoch:
+            return
+        db = self.service.storage.db
+        with db:
+            db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?,?)",
+                       (trace, now(), context.run_id, context.role, name, decision, code))
+
+    def root(self):
+        configured = self.service.storage.pref("workspace")
+        if not configured:
+            raise Failure("CONFIG_REQUIRED", "请先通过系统目录选择器设定工作区。")
+        return workspace_root(configured, self.service.storage.home)
+
+    async def invoke(self, context, definition, args):
+        trace = identifier()
+        code, decision = "OK", "completed"
+        try:
+            if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
+                raise Failure("PERMISSION_DENIED", "任务已停止。")
+            if definition.operation == "search":
+                data = await self.search(context, args, trace)
+            else:
+                data = await self.file(context, definition, args, trace)
+            return result(data, trace_id=trace)
+        except Failure as error:
+            code, decision = error.code, "rejected"
+            return result(error=error, trace_id=trace)
+        except asyncio.CancelledError:
+            code, decision = "CANCELLED", "cancelled"
+            raise
+        except Exception:
+            code, decision = "TOOL_FAILED", "failed"
+            return result(error=Failure(code, "工具执行中断，请重新检查目标。"), trace_id=trace)
+        finally:
+            self.audit(context, definition.name, trace, decision, code)
+
+    async def file(self, context, definition, args, trace):
+        operation = definition.operation
+        if not context.allow_files or operation in WRITES and context.mode != "execute":
+            raise Failure("PERMISSION_DENIED", "当前角色或提问模式没有此项文件权限。")
+        root = self.root()
+        snapshot = preview(root, operation, args)
+        description = {"read": "读取文件并把结果交给所选模型", "list": "列出目录并把结果交给所选模型",
+                       "write": "保存文件", "mkdir": "创建目录", "move": "移动文件", "delete": "永久删除"}
+        details = {"location": str(root), "paths": [str(p.relative_to(root)) for p in snapshot["paths"]]}
+        if operation in ("read", "list"):
+            details["external"] = context.provider["base_url"]
+        if operation == "write":
+            details["chars"] = len(args["text"])
+            details["content"] = args["text"]
+            details["overwrite"] = args["overwrite"] and snapshot["versions"][0] is not None
+        await self.emit_approval(context, trace, description[operation], details)
+        async with self.lock:
+            if (context.epoch != self.service.epoch or root != self.root()
+                    or context.run_id not in self.service.runs):
+                raise Failure("STALE_TARGET", "工作区或任务已变化。")
+            return await self.perform(root, operation, args, snapshot)
+
+    @staticmethod
+    async def perform(root, operation, args, snapshot):
+        job = asyncio.create_task(asyncio.to_thread(checked_execute, root, operation, args, snapshot))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # An already dispatched local write finishes before the profile can switch.
+            await asyncio.gather(job, return_exceptions=True)
+            raise
+
+    async def search(self, context, args, trace):
+        query = args.get("query", "").strip()
+        if not query or len(query) > 500:
+            raise Failure("INVALID_ARGUMENT", "搜索问题须为 1–500 个字符。")
+        if not context.online:
+            raise Failure("PERMISSION_DENIED", "本轮联网已关闭。")
+        if context.provider["base_url"] != "https://api.openai.com/v1" or context.provider["protocol"] != "responses":
+            raise Failure("CONFIG_REQUIRED", "当前供应商尚未启用经过核对的搜索入口。")
+        await self.emit_approval(context, trace, "向模型服务提交联网搜索", {
+            "external": context.provider["base_url"], "query": query,
+        })
+        response = await context.client.responses.create(
+            model=context.model, input=query, tools=[{"type": "web_search"}], tool_choice="required",
+            max_output_tokens=1500, store=False,
+        )
+        if not any(item.type == "web_search_call" and item.status == "completed" for item in response.output):
+            raise Failure("SEARCH_INCOMPLETE", "没有收到已完成的联网搜索。")
+        sources = []
+        for item in response.output:
+            if item.type == "message":
+                for part in item.content:
+                    for annotation in getattr(part, "annotations", []):
+                        if annotation.type == "url_citation" and annotation.url.startswith(("https://", "http://")):
+                            source = {"title": annotation.title, "url": annotation.url}
+                            if source not in sources:
+                                sources.append(source)
+        return {"answer": response.output_text[:6000], "sources": sources[:12]}

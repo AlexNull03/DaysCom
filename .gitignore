@@ -35,6 +35,7 @@ credentials.json
 # 依赖、缓存与打包输出（不屏蔽根目录 ffmpeg）
 node_modules/
 .venv/
+.dayscom-venv/
 venv/
 __pycache__/
 *.py[cod]

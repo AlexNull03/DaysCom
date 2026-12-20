@@ -1,0 +1,7 @@
+openai-agents==0.28.0
+openai==3.74.1
+keyring==25.7.0
+python-docx==1.2.0
+python-pptx==1.0.2
+pypdf==7.4.2
+reportlab==5.1.3
