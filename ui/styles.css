@@ -270,6 +270,44 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .audit-list li strong { overflow-wrap: anywhere; }
 .audit-list small { grid-row: 2; color: var(--muted); }
 
+.binding-label { color: #c1caff; text-shadow: 0 0 8px #889bffb0; white-space: nowrap; }
+.video-pane { flex: 1; min-height: 0; overflow: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 9px; }
+.video-pane[hidden] { display: none; }
+.video-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.video-toolbar svg, .video-empty > svg { color: var(--accent); }
+.video-toolbar .button-line, .video-actions { margin: 0; }
+.video-empty { display: grid; justify-items: center; align-content: center; flex: 1; gap: 14px; text-align: center; }
+.video-empty h1 { font-size: clamp(1.3rem, 2.4vw, 2rem); }
+.video-empty p { color: var(--muted); }
+.video-screen { flex: 1 1 auto; min-height: 150px; min-width: 0; display: flex; flex-direction: column;
+  border: 1px solid #30374c; border-radius: 10px; background: #090b10; overflow: hidden; }
+.video-screen video { display: block; min-height: 0; width: 100%; flex: 1 1 0; object-fit: contain; }
+.video-screen:fullscreen { border-radius: 0; }
+.media-controls { padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; background: #181d2a; }
+.media-controls input[type=range] { appearance: auto; padding: 0; accent-color: var(--accent); }
+.media-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+.media-buttons .time { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.media-buttons .volume-slider { width: clamp(40px, 7vw, 90px); }
+.media-buttons .speed { margin-left: auto; padding: 4px 6px; }
+.video-range { margin-top: 12px; }
+.video-status { display: flex; align-items: center; gap: 8px; color: var(--muted); overflow-wrap: anywhere; }
+.text-ok { color: #a8d6bb; }
+.video-binding-list { max-height: 50vh; overflow: auto; }
+.video-chat { position: absolute; z-index: 6; right: 17px; bottom: 18px; width: min(380px, 94%); height: min(410px, 67%);
+  display: flex; flex-direction: column; border: 1px solid #53658f; border-radius: 11px; background: #1c2335;
+  box-shadow: 0 7px 34px #080a12c0; overflow: hidden; }
+.video-chat-head { display: flex; align-items: center; flex: 0 0 auto; gap: 3px; cursor: grab; touch-action: none;
+  padding: 5px 7px 5px 11px; border-bottom: 1px solid #394460; }
+.video-chat-head strong { flex: 1; }
+.video-chat-rows { flex: 1 1 0; min-height: 0; overflow: auto; padding: 11px; display: flex; flex-direction: column; gap: 12px; }
+.video-chat-row p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+.video-chat-row strong { color: var(--muted); }
+.video-chat-input { display: flex; align-items: center; gap: 4px; padding: 6px; border-top: 1px solid #394460; }
+.video-chat-input input { flex: 1 1 auto; width: 0; }
+.video-chat--small { height: auto; min-height: 45px; width: min(340px, 94%); }
+.reply-preview { border: 0; background: transparent; text-align: left; color: var(--type-accent); max-height: 42px;
+  overflow: hidden; padding: 3px 9px; white-space: normal; mask-image: linear-gradient(black 53%, transparent); }
+
 @media (min-width: 1120px) and (min-aspect-ratio: 1/1) {
   .workbench:not(.workbench--inspector) { grid-template-columns: 242px minmax(0,1fr); }
   .workbench:not(.workbench--inspector) .inspector { display: none; }
@@ -322,6 +360,9 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
   .settings-layout { grid-template-columns: 1fr; }
   .provider-list { display: flex; flex-wrap: wrap; padding: 0 0 6px; border-right: 0; border-bottom: 1px solid var(--line); }
   .provider-list .list-choice { width: auto; }
+  .video-pane { padding: 8px 10px; }
+  .video-chat { right: 6px; bottom: 58px; }
+  .video-toolbar .button { padding-inline: 7px; }
 }
 @media (max-width: 420px) {
   .composer .tool-buttons > :is(.memory-button, .optional-popup, .context-meter, .more-popup, .mode-popup) { display: none; }

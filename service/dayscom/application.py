@@ -24,7 +24,7 @@ METHODS = {name: name.replace(".", "_") for name in (
     *UNAUTHORIZED, "state", "conversation.new", "conversation.messages", "conversation.draft",
     "conversation.rename", "conversation.archive", "conversation.delete", "provider.save", "provider.models",
     "model.save", "model.select", "chat.send", "chat.retry", "chat.stop", "tool.decide", "tool.audit",
-    "workspace.action", "workspace.clear", "workspace.select",
+    "workspace.action", "workspace.clear", "workspace.select", "video.revoke",
 )}
 
 
@@ -34,6 +34,7 @@ class Application:
         self.broadcast = broadcast
         self.credential_dialog = credential_dialog
         self.runs = {}
+        self.video_contexts = {}
         self.epoch = 0
         self.switching = False
         self.deleting = set()
@@ -323,8 +324,14 @@ class Application:
         capacity = min(model["context_limit"] or 64_000, 64_000)
         if len(history) > 500 or bytes_used + (max_tokens or 4096) + 2200 > capacity:
             raise Failure("CONTEXT_LIMIT", "估算上下文已接近上限。请缩短消息、调低输出上限或开始新会话。")
+        video = params.get("video")
+        if video is not None:
+            if not isinstance(video, dict) or not isinstance(video.get("name"), str) or not all(
+                    type(video.get(key)) is int and video[key] >= 0 for key in ("time_ms", "duration_ms")):
+                raise Failure("INVALID_ARGUMENT", "无法读取本次视频播放位置。")
+            video = {key: video[key] for key in ("id", "name", "time_ms", "duration_ms", "captured_at")}
         return provider, model, {"mode": mode, "online": params.get("online") is True,
-                                 "effort": effort, "temperature": temp, "max_tokens": max_tokens or 4096}
+                                 "effort": effort, "temperature": temp, "max_tokens": max_tokens or 4096, "video": video}
 
     def chat_send(self, params):
         conv = self.conversation(params)
@@ -360,6 +367,8 @@ class Application:
                 "draft_revision": conv["draft_rev"] + 1}
 
     def schedule(self, run_id, conv_id, question_id, answer_id, provider, model, options):
+        if options["video"]:
+            self.video_contexts[run_id] = options["video"]
         task = asyncio.create_task(self.generate(run_id, conv_id, question_id, answer_id, provider, model, options))
         self.runs[run_id] = (task, conv_id)
 
@@ -380,7 +389,10 @@ class Application:
                     max_tokens=options["max_tokens"], temperature=options["temperature"],
                     store=False if responses else None, parallel_tool_calls=False,
                 )
-                agent = Agent(name="DaysCom", instructions=INSTRUCTIONS, model=adapter(model["remote_id"], client),
+                instructions = INSTRUCTIONS
+                if options["video"]:
+                    instructions += "\n本轮关联了已同意提供播放位置的视频。使用 video_position 获取位置。视频画面和音轨尚不可读。"
+                agent = Agent(name="DaysCom", instructions=instructions, model=adapter(model["remote_id"], client),
                               model_settings=settings, tools=build_tools())
                 context = ToolContext(self, run_id, options["mode"], options["online"], provider, client, model["remote_id"],
                                       self.epoch)
@@ -425,6 +437,7 @@ class Application:
                 db.execute("UPDATE run SET status=?,error=?,usage=? WHERE id=?",
                            (status, json.dumps(failure) if failure else None, json.dumps(usage) if usage else None, run_id))
             self.runs.pop(run_id, None)
+            self.video_contexts.pop(run_id, None)
             self.emit("chat.finished", run_id=run_id, conversation_id=conv_id, id=answer_id,
                       status=status, body=body, error=failure, usage=usage)
 
@@ -475,6 +488,12 @@ class Application:
     def workspace_clear(self, _):
         self.storage.pref("workspace", "")
         return {"workspace": None}
+
+    def video_revoke(self, params):
+        old = [run for run, asset in self.video_contexts.items() if asset["id"] == params["id"]]
+        for run_id in old:
+            self.video_contexts.pop(run_id, None)
+        return {"revoked": len(old)}
 
     async def workspace_action(self, params):
         operation = params.get("operation")

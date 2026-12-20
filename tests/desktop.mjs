@@ -16,6 +16,11 @@ const env = { ...process.env, PYTHONUTF8: '1', DAYSCOM_PYTHON: python, PYTHONPAT
 const home = await mkdtemp(path.join(os.tmpdir(), 'dayscom-desktop-'));
 const evidence = path.join(root, 'test-results', 'desktop');
 const sandbox = path.join(home, 'sample-workspace');
+const video = path.join(home, '时码样本.mp4');
+const frame = path.join(home, 'frame.png');
+const clip = path.join(home, 'clip.mp4');
+const ffmpeg = path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe');
+const ffprobe = path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe');
 await mkdir(sandbox);
 await mkdir(evidence, { recursive: true });
 await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
@@ -61,6 +66,22 @@ const mock = createServer(async (req, res) => {
     end();
     return;
   }
+  if (prompt.includes('播放位置')) {
+    const data = payload.messages.findLast(m => m.role === 'tool');
+    if (!data) {
+      event({ tool_calls: [{
+        index: 0, id: 'playback-position', type: 'function', function: { name: 'video_position', arguments: '{}' },
+      }] });
+      event({}, 'tool_calls');
+      end();
+      return;
+    }
+    const answer = JSON.parse(data.content);
+    event({ content: answer.ok ? `播放位置 ${answer.data.time_ms} 毫秒` : '没有视频位置授权。' });
+    event({}, 'stop');
+    end();
+    return;
+  }
   if (prompt.includes('正在生成')) {
     event({ content: '这段将保留' });
     const deadline = setTimeout(() => { event({}, 'stop'); end(); }, 7000);
@@ -98,6 +119,9 @@ async function typeSend(text) {
 }
 
 try {
+  await execute(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25',
+    '-f', 'lavfi', '-i', 'sine=frequency=600:sample_rate=48000', '-t', '9', '-c:v', 'libx264',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', video], { env });
   await execute(python, [path.join(root, 'tests', 'seed_desktop.py'), 'create', home, base, sandbox], { env });
   await start();
   await show('欢迎来到 DaysCom');
@@ -147,6 +171,70 @@ try {
   await input.waitFor();
   assert.equal(await input.inputValue(), '保留的草稿');
 
+  await app.evaluate(({ dialog }, [video, frame, clip]) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [video] });
+    dialog.showSaveDialog = async (_window, options) => ({ canceled: false,
+      filePath: options.filters[0].extensions[0] === 'png' ? frame : clip });
+  }, [video, frame, clip]);
+  await get('视频').click();
+  await get('打开视频').click();
+  await show('时码样本.mp4');
+  await get('播放视频').click();
+  await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2);
+  await get('暂停视频').click();
+  const progress = page.getByRole('slider', { name: '播放进度' });
+  await progress.fill('3200');
+  await page.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 3.2) < 0.08);
+  await page.getByRole('combobox', { name: '播放倍速' }).selectOption('1.5');
+  assert.equal(await page.locator('video').evaluate(node => node.playbackRate), 1.5);
+  await get('静音').click();
+  assert.equal(await page.locator('video').evaluate(node => node.muted), true);
+  await get('恢复声音').click();
+  await get('视频全屏').click();
+  await get('退出全屏').click();
+  await get('保存当前画面').click();
+  await show('已保存 frame.png（00:03）');
+  assert.deepEqual((await readFile(frame)).subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const checksum = async (file, filters = []) => {
+    const { stdout } = await execute(ffmpeg, ['-v', 'error', '-i', file, ...filters,
+      '-an', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'md5', '-'], { env });
+    return stdout.trim();
+  };
+  assert.equal(await checksum(frame), await checksum(video, ['-vf', 'select=eq(n\\,80)']));
+  await get('导出片段').click();
+  await page.getByRole('spinbutton', { name: '开始（秒）' }).fill('1.000');
+  await page.getByRole('spinbutton', { name: '结束（秒）' }).fill('3.000');
+  await get('选择保存位置').click();
+  await show('已保存 clip.mp4（2.00 秒）');
+  const duration = await execute(ffprobe, ['-v', 'error', '-show_entries', 'format=duration',
+    '-of', 'default=nw=1:nk=1', clip], { env });
+  assert.ok(Math.abs(Number(duration.stdout) - 2) < 0.1);
+  await get('打开视频对话').click();
+  await page.getByRole('dialog', { name: '选择视频会话' }).getByRole('button', { name: '界面和工具联调' }).click();
+  await page.getByRole('checkbox', { name: '允许读取提问时的播放位置' }).click();
+  await page.waitForFunction(() => document.querySelector('.inspector input:first-of-type')?.checked);
+  assert.equal(await page.locator('.binding-label').innerText(), '视频');
+  await page.getByRole('textbox', { name: '视频对话消息' }).fill('请给我播放位置');
+  await get('发送视频消息').click();
+  await show('播放位置 3200 毫秒');
+  await get('最小化视频对话').click();
+  await get('展开视频回复').click();
+  await page.screenshot({ path: path.join(evidence, 'video-playback.png') });
+  await page.getByRole('checkbox', { name: '允许读取提问时的播放位置' }).click();
+  await page.waitForFunction(() => !document.querySelector('.inspector input:first-of-type')?.checked);
+  await page.getByRole('textbox', { name: '视频对话消息' }).fill('再问一次播放位置');
+  await get('发送视频消息').click();
+  await show('没有视频位置授权。');
+  await get('回到主聊天').click();
+  assert.equal(await page.locator('.binding-label').innerText(), '视频');
+  await get('视频').click();
+  assert.ok(Math.abs(await page.locator('video').evaluate(node => node.currentTime) - 3.2) < 0.08);
+  await get('关闭视频').click();
+  await show('播放本地视频');
+  assert.equal(await page.locator('.binding-label').count(), 0);
+  await get('聊天').click();
+  await input.fill('保留的草稿');
+
   const cdp = await page.context().newCDPSession(page);
   for (const [width, height] of [[1440,900],[1280,720],[1024,768],[768,1024],[390,844]]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 1 });
@@ -172,7 +260,7 @@ try {
   await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).inputValue(), '保留的草稿');
   assert.deepEqual(problems, []);
-  console.log('Electron + Python + Agents SDK: login, chat stream, stop, rate limit, tool deny/allow, drafts and five layouts.');
+  console.log('Electron + Python + Agents SDK: chat, permissions, drafts, five layouts, video playback, frame, clip and session binding.');
 } catch (error) {
   if (page && !page.isClosed()) {
     await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('desktop', {
   chooseWorkspace: (epoch) => ipcRenderer.invoke('dayscom:workspace', epoch),
   confirm: (title, message, detail) => ipcRenderer.invoke('dayscom:confirm', title, message, detail),
   closeReady: (ready) => ipcRenderer.invoke('dayscom:close-ready', ready),
+  video: (operation, params, epoch) => ipcRenderer.invoke('dayscom:video', operation, params, epoch),
   subscribe: (listener) => {
     const forward = (_event, data) => listener(data);
     ipcRenderer.on('dayscom:event', forward);

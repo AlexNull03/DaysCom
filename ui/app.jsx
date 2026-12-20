@@ -3,11 +3,12 @@ import {
   ArrowDown, ArrowUpRight, ArrowRight, ChevronLeft, CircleAlert, Copy, Menu, PanelRight, RefreshCw,
   RotateCcw, Sparkles, SquarePen, UserRound,
 } from 'lucide-react';
-import { request, shortDate } from './api';
+import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
 import Composer from './composer';
 import Settings from './settings';
 import { areas, Approval, Audit, Profiles, RightPanel, Sidebar, Workspace } from './panels';
+import { VideoChat, VideoPlayer } from './video';
 
 const blank = { epoch: 0, profile: null, profiles: [], providers: [], models: [], templates: [], conversations: [], runs: [] };
 
@@ -69,6 +70,11 @@ export default function App() {
   const [rename, setRename] = useState(null);
   const [away, setAway] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [video, setVideo] = useState(null);
+  const [videoBinding, setVideoBinding] = useState('');
+  const [videoReading, setVideoReading] = useState(false);
+  const [videoChat, setVideoChat] = useState(false);
+  const player = useRef(null);
   const refs = useRef({ epoch: 0, current: null, revision: 0, draft: '', saved: '', switchId: 0,
     sending: false, follow: true, loading: false, persisted: Promise.resolve() });
   const scroller = useRef(null);
@@ -203,6 +209,7 @@ export default function App() {
       if (value.event === 'disconnect') {
         ++R.switchId;
         setConnection('offline');
+        changeVideo(null);
         setApprovals([]);
         setNotice('本地服务连接中断。恢复后可继续查看已经保存的消息。');
         return;
@@ -248,6 +255,7 @@ export default function App() {
       const next = await request('profile.activate', { id });
       clearChat();
       applyState(next);
+      changeVideo(null);
       setApprovals([]);
       setModal(null);
       setArea('chat');
@@ -272,16 +280,18 @@ export default function App() {
     return value.id;
   }
 
-  async function submit(options, retryId = null) {
+  async function submit(options, retryId = null, withVideo = false) {
     if (R.sending || !R.current) return;
     if (!configured) { setModal('settings'); return; }
     R.sending = true;
     setSending(true);
     setNotice('');
     const id = R.current, body = R.draft, epoch = R.epoch;
+    const position = withVideo && videoReading && player.current && videoBinding === id
+      ? { id: video.id, time_ms: Math.round(player.current.currentTime * 1000) } : undefined;
     try {
       await persistDraft();
-      const setup = { ...options, id, model_id: model.id, effort: model.effort };
+      const setup = { ...options, id, model_id: model.id, effort: model.effort, video: position };
       const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
         await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
       if (R.current === id && R.epoch === epoch && !retryId) {
@@ -305,11 +315,47 @@ export default function App() {
     if (row.id === R.current) await persistDraft();
     await call(`conversation.${action}`, { id: row.id, confirmed: true });
     const next = await refresh();
+    if (action === 'delete' && row.id === videoBinding) {
+      await changeVideoPermission(false);
+      setVideoBinding('');
+      setVideoChat(false);
+    }
     if (R.current === row.id && action === 'delete') {
       ++R.switchId; clearChat();
       const other = next.conversations.find(item => !item.archived);
       if (other) await choose(other.id, { save: false });
     }
+  }
+
+  function changeVideo(asset) {
+    setVideo(asset);
+    setVideoBinding('');
+    setVideoReading(false);
+    setVideoChat(false);
+  }
+
+  async function changeVideoPermission(value) {
+    if (!video) return;
+    unwrap(await window.desktop.video('permission', { id: video.id, enabled: value }, R.epoch));
+    setVideoReading(value);
+  }
+
+  async function attachVideo(id, create = false) {
+    if (!video) return;
+    if (create) id = await newConversation();
+    else await choose(id);
+    if (!id) return;
+    if (videoBinding && videoBinding !== id) await changeVideoPermission(false);
+    setVideoBinding(id);
+    setVideoChat(true);
+    setArea('video');
+    setModal(null);
+    if (!wide) setRight(false);
+  }
+
+  function openVideoChat() {
+    if (!videoBinding) setModal('video-binding');
+    else attachVideo(videoBinding).catch(display);
   }
 
   async function olderMessages() {
@@ -347,6 +393,7 @@ export default function App() {
   return <div className={`workbench ${rightShown ? 'workbench--inspector' : ''}`}>
     {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
     <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
+      videoBinding={videoBinding}
       create={direct(newConversation)} choose={id => choose(id, { focus: true }).catch(display)}
       menuAction={direct(menuAction)} user={user} openSettings={showSettings} openUsers={showUsers}
       show={side} close={() => setSide(false)} folded={folded} setFolded={setFolded} />
@@ -367,7 +414,7 @@ export default function App() {
       {connection === 'offline' ? <div className="unavailable"><CircleAlert size={30} /><h1>本地连接已断开</h1>
         <button className="button" onClick={connect}><RefreshCw size={16} />重新连接</button></div>
         : connection === 'loading' || switching ? <div className="unavailable" role="status">正在打开工作台…</div>
-        : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
+        : area === 'video' ? null : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
           <p>{['reader', 'video', 'browser'].includes(area) ? '将在内容陪伴批次开放。' : '将在日常生活批次开放。'}</p>
           <button className="button" type="button" onClick={() => setArea('chat')}><ChevronLeft size={16} />返回聊天</button></div>
         : <>
@@ -396,6 +443,13 @@ export default function App() {
                 openSettings={showSettings} usage={usage} estimate={estimate} />}
           </div>}
         </>}
+      {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
+        asset={video} setAsset={changeVideo} player={player} epoch={state.epoch} allowOpen={Boolean(user)} />}
+      {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
+        <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
+          submit={() => submit({ mode: 'ask', online: false }, null, true)} run={activeRun}
+          stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
+          close={() => setVideoChat(false)} main={() => setArea('chat')} />}
       <nav className="mobile-bar" aria-label="功能导航">
         {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
           onClick={() => openArea(id)}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></button>)}
@@ -403,12 +457,27 @@ export default function App() {
     </main>
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
     <RightPanel shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
-      openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)} />
+      openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
+      video={area === 'video' ? { asset: video, bound: state.conversations.find(item => item.id === videoBinding),
+        reading: videoReading, changeReading: direct(changeVideoPermission), chat: openVideoChat,
+        select: () => setModal('video-binding'), detach: direct(async () => {
+          await changeVideoPermission(false);
+          setVideoBinding('');
+          setVideoChat(false);
+        }) } : null} />
     {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} switchUser={switchUser} createUser={createUser}
       close={() => setModal(null)} />}
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}
+    {modal === 'video-binding' && video && <Modal title="选择视频会话" onClose={() => setModal(null)}>
+      <div className="video-binding-list">
+        {state.conversations.filter(item => !item.archived).map(item =>
+          <button type="button" key={item.id} className="list-choice" onClick={direct(() => attachVideo(item.id))}>{item.title}</button>)}
+      </div>
+      <div className="button-line"><button className="button button--primary" onClick={direct(() => attachVideo(null, true))}>
+        新建并挂载</button></div>
+    </Modal>}
     {modal === 'rename' && rename && <Modal title="重命名会话" onClose={() => setModal(null)}>
       <form onSubmit={event => {
         event.preventDefault();

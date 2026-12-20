@@ -33,6 +33,7 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
     Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。需要用户确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
     Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。需确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
     Definition("workspace_mkdir", "在选定工作区创建目录。仅执行模式且用户确认。父目录必须存在。", "mkdir", {"path": PATH}),
@@ -133,7 +134,12 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation == "search":
+            if definition.operation == "video_position":
+                video = self.service.video_contexts.get(context.run_id)
+                if video is None:
+                    raise Failure("PERMISSION_DENIED", "该回合没有授权的视频位置。")
+                data = {key: video[key] for key in ("name", "time_ms", "duration_ms", "captured_at")}
+            elif definition.operation == "search":
                 data = await self.search(context, args, trace)
             else:
                 data = await self.file(context, definition, args, trace)

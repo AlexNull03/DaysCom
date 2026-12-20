@@ -1,8 +1,9 @@
-const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require('electron');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Bridge } = require('./bridge.cjs');
+const { FORMATS, VideoSource } = require('./media.cjs');
 
 const root = path.join(__dirname, '..');
 const index = path.join(root, 'dist', 'index.html');
@@ -11,6 +12,12 @@ let window;
 let bridge;
 let closeAllowed = false;
 let closeRequested = false;
+let profileEpoch = 0;
+const video = new VideoSource({
+  probe: path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe'),
+  encode: path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe'),
+});
+protocol.registerSchemesAsPrivileged([{ scheme: 'dayscom-media', privileges: { standard: true, secure: true, stream: true } }]);
 
 if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.env.DAYSCOM_DATA_DIR));
 
@@ -33,7 +40,14 @@ function notify(value) {
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
 }
 
+function trustedFullscreen(contents, permission, details) {
+  return permission === 'fullscreen' && contents === window?.webContents && contents?.getURL() === trustedUrl &&
+    details?.isMainFrame !== false && (!details?.requestingUrl || details.requestingUrl === trustedUrl);
+}
+
 function connect() {
+  profileEpoch = 0;
+  video.close();
   const venv = process.platform === 'win32'
     ? path.join(root, '.dayscom-venv', 'Scripts', 'python.exe')
     : path.join(root, '.dayscom-venv', 'bin', 'python');
@@ -78,14 +92,70 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    session.defaultSession.setPermissionCheckHandler(() => false);
+    protocol.handle('dayscom-media', request => video.respond(request));
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>
+      callback(trustedFullscreen(contents, permission, details)));
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
+      trustedFullscreen(contents, permission, details));
 
     ipcMain.handle('dayscom:request', async (event, method, params, epoch) => {
       verify(event);
       if (!methods.has(method)) throw new Error('未知桌面操作。');
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
-      return bridge.send(method, params, epoch);
+      if (method === 'chat.send' || method === 'chat.retry') {
+        const context = method === 'chat.send' && params.video ? video.snapshot(params.video, epoch) : null;
+        return bridge.send(method, { ...params, video: context }, epoch);
+      }
+      const result = await bridge.send(method, params, epoch);
+      if (method === 'profile.activate' && result.ok && result.data.epoch !== profileEpoch) {
+        video.close();
+        profileEpoch = result.data.epoch;
+      }
+      return result;
+    });
+
+    ipcMain.handle('dayscom:video', async (event, operation, params, epoch) => {
+      verify(event);
+      if (!epoch || epoch !== profileEpoch) return {
+        ok: false, error: { message: '请先选择本机用户。' },
+      };
+      try {
+        let data = null;
+        if (operation === 'open') {
+          const previous = video.current?.id;
+          const selected = await dialog.showOpenDialog(window, {
+            title: '打开本地视频', properties: ['openFile'],
+            filters: [{ name: '视频', extensions: Object.keys(FORMATS).map(extension => extension.slice(1)) }],
+          });
+          if (!selected.canceled && epoch === profileEpoch) {
+            data = await video.open(selected.filePaths[0], epoch);
+            if (previous) await bridge.send('video.revoke', { id: previous }, epoch);
+          }
+        } else if (operation === 'close') {
+          video.get(params.id, epoch);
+          video.close();
+          await bridge.send('video.revoke', { id: params.id }, epoch);
+        } else if (operation === 'permission') {
+          const source = video.get(params.id, epoch);
+          video.grant = params.enabled === true ? source.id : null;
+          if (!video.grant) await bridge.send('video.revoke', { id: source.id }, epoch);
+        } else if (operation === 'export') {
+          const source = video.get(params.id, epoch);
+          const ext = params.kind === 'frame' ? 'png' : 'mp4';
+          const target = await dialog.showSaveDialog(window, {
+            title: params.kind === 'frame' ? '保存视频截图' : '保存视频片段',
+            defaultPath: `${path.basename(source.name, path.extname(source.name))}-${params.start}.${ext}`,
+            filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+          });
+          if (!target.canceled && epoch === profileEpoch) data = await video.export(params, epoch, target.filePath);
+        } else if (operation === 'cancel') {
+          video.cancel(epoch);
+        } else throw new Error('未知视频操作。');
+        return { ok: true, data };
+      } catch (error) {
+        const message = error.code ? '无法访问选择的视频或保存位置。' : error.message;
+        return { ok: false, error: { message } };
+      }
     });
 
     ipcMain.handle('dayscom:workspace', async (event, epoch) => {
@@ -130,6 +200,9 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
   });
 
-  app.on('will-quit', () => bridge?.close());
+  app.on('will-quit', () => {
+    video.close();
+    bridge?.close();
+  });
   app.on('window-all-closed', () => app.quit());
 }

@@ -18,7 +18,7 @@ export function Brand() {
 }
 
 export function Sidebar({ state, area, setArea, current, create, choose, menuAction, user, openSettings,
-  openUsers, show, close, folded, setFolded }) {
+  openUsers, show, close, folded, setFolded, videoBinding }) {
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [menu, setMenu] = useState(null);
@@ -46,6 +46,7 @@ export function Sidebar({ state, area, setArea, current, create, choose, menuAct
           {rows.map(row => <div key={row.id} className={current === row.id ? 'session-row active' : 'session-row'}>
             <button className="session-choice" aria-current={current === row.id ? 'page' : undefined}
               title={row.title} onClick={() => choose(row.id)}><MessageSquare size={14} /><span>{row.title}</span></button>
+            {row.id === videoBinding && <small className="binding-label" title="此会话关联了当前视频">视频</small>}
             <Popup name={row.id} className="session-popup" label={<><Ellipsis size={16} /><span className="sr-only">会话菜单 {row.title}</span></>}
               open={menu} setOpen={setMenu}>
               <button type="button" onClick={() => { setMenu(null); menuAction('rename', row); }}><Pencil size={14} />重命名</button>
@@ -175,10 +176,22 @@ export function Audit({ log, close }) {
   </Modal>;
 }
 
-export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit }) {
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video }) {
   return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
-    <div className="inspector-header"><h2>本会话</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
+    <div className="inspector-header"><h2>{video ? 'AI 陪看' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
+      {video && <section className="inspector-section">
+        <label className="check-label"><input type="checkbox" disabled={!video.asset} checked={video.reading}
+          onChange={event => video.changeReading(event.target.checked)} />允许读取提问时的播放位置</label>
+        <p>位置、文件名和时长可发送给本轮模型。画面与音轨保留在本机。</p>
+        <label className="check-label"><input type="checkbox" disabled checked={false} />AI 主动聊天</label>
+        <button className="inspector-row" disabled={!video.asset} type="button" onClick={video.select}>
+          <MessageSquare size={16} /><span className="ellipsis">{video.bound?.title || '未选择'}</span><small>选择会话</small>
+        </button>
+        <div className="button-line"><button type="button" className="button button--small" disabled={!video.asset} onClick={video.chat}>
+          打开视频对话</button>
+          {video.bound && <button className="quiet-button" type="button" onClick={video.detach}>解除挂载</button>}</div>
+      </section>}
       <section className="inspector-section">
         <h3><Box size={16} /> 模型</h3>
         {model ? <><strong className="wrap">{model.remote_id}</strong>
