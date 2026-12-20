@@ -1,7 +1,7 @@
 import type { ChatEvent, ChatMessage } from '@dayscom/contracts';
 
 export function applyChatEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[] {
-  if (event.type === 'tool.status') return messages;
+  if (event.type === 'tool.status' || event.type === 'approval.requested') return messages;
   const index = messages.findIndex((message) => message.id === event.messageId);
   if (index < 0) {
     if (event.type !== 'message.delta') return messages;

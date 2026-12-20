@@ -46,6 +46,46 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE(session_id, sequence)
 );
 CREATE INDEX IF NOT EXISTS messages_session_sequence ON messages(session_id, sequence);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id TEXT PRIMARY KEY,
+    session_id TEXT,
+    run_id TEXT,
+    tool_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    arguments_json TEXT NOT NULL,
+    error_code TEXT,
+    duration_ms INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedule_events (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    start_at_utc TEXT,
+    end_at_utc TEXT,
+    start_date TEXT,
+    end_date TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedule_timed_range ON schedule_events(start_at_utc, end_at_utc);
+CREATE INDEX IF NOT EXISTS schedule_date_range ON schedule_events(start_date, end_date);
+CREATE TABLE IF NOT EXISTS diary_entries (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    entry_date TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS diary_entry_date ON diary_entries(entry_date);
+CREATE TABLE IF NOT EXISTS diary_revisions (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 

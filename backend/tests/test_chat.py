@@ -4,7 +4,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-import pytest_asyncio
 
 from dayscom.chat import ChatService
 from dayscom.credentials import MemoryCredentialStore
@@ -78,26 +77,6 @@ def openai_server():
     thread.join()
 
 
-@pytest_asyncio.fixture
-async def services(tmp_path):
-    db = Database(tmp_path / "test.sqlite3")
-    await db.connect()
-    credentials = MemoryCredentialStore()
-    events = []
-    providers = ProviderService(db, credentials)
-    sessions = SessionService(db)
-    chat = ChatService(sessions, providers, events.append_async if hasattr(events, "append_async") else _event_sink(events))
-    yield db, credentials, providers, sessions, chat, events
-    await chat.close()
-    await db.close()
-
-
-def _event_sink(events):
-    async def sink(event):
-        events.append(event)
-    return sink
-
-
 @pytest.mark.asyncio
 async def test_sessions_and_providers_persist_without_exposing_keys(services):
     db, credentials, providers, sessions, _, _ = services
@@ -137,6 +116,8 @@ async def test_agents_sdk_executes_real_function_tool_over_http(services, openai
         await asyncio.sleep(0.05)
     assert OpenAIStub.tool_seen is True
     assert len(OpenAIStub.requests) == 2
+    request_tool_names = {tool["function"]["name"] for tool in OpenAIStub.requests[0]["tools"]}
+    assert {"workspace_write", "shell_execute", "schedule_create", "diary_create"} <= request_tool_names
     tool_messages = [message for message in OpenAIStub.requests[1]["messages"] if message["role"] == "tool"]
     assert tool_messages and "Asia/Shanghai" in tool_messages[0]["content"]
     messages = await sessions.messages(session["id"])

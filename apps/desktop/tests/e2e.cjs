@@ -89,9 +89,30 @@ async function launch() {
     application = await launch();
     page = await application.firstWindow();
     await page.locator('.message.assistant .message-content').filter({ hasText: '时间工具已执行。' }).waitFor({ timeout: 20_000 });
+    await page.getByRole('button', { name: '日程', exact: true }).click();
+    await page.getByRole('button', { name: '＋ 新建日程' }).click();
+    await page.getByLabel('日程标题').fill('M2 验收日程');
+    await page.getByRole('button', { name: '保存日程' }).click();
+    await page.locator('.event-chip').filter({ hasText: 'M2 验收日程' }).waitFor();
+    await page.getByRole('button', { name: '日记', exact: true }).click();
+    await page.getByRole('button', { name: '＋ 写日记' }).click();
+    await page.getByLabel('日记标题').fill('M2 验收日记');
+    await page.getByLabel('日记正文').fill('今天完成了工具总线和日程日记。');
+    await page.getByRole('button', { name: '保存日记' }).click();
+    await page.locator('.diary-list-item').filter({ hasText: 'M2 验收日记' }).waitFor();
+    if (process.env.DAYS_COM_SCREENSHOT) await page.screenshot({ path: process.env.DAYS_COM_SCREENSHOT, fullPage: true });
     await application.close();
     application = null;
-    console.log('Electron E2E passed: provider setup, streaming tool call, reply rendering and restart persistence');
+
+    application = await launch();
+    page = await application.firstWindow();
+    await page.getByRole('button', { name: '日程', exact: true }).click();
+    await page.locator('.event-chip').filter({ hasText: 'M2 验收日程' }).waitFor();
+    await page.getByRole('button', { name: '日记', exact: true }).click();
+    await page.locator('.diary-list-item').filter({ hasText: 'M2 验收日记' }).waitFor();
+    await application.close();
+    application = null;
+    console.log('Electron E2E passed: M1 chat plus M2 schedule/diary creation and restart persistence');
   } catch (error) {
     if (page) {
       console.error('Failed Electron page:', page.url(), await page.locator('body').innerText());

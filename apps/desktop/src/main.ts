@@ -60,6 +60,23 @@ app.whenReady().then(() => {
   registerRpc('session:messages', 'session.messages');
   registerRpc('chat:send', 'chat.send');
   registerRpc('chat:cancel', 'chat.cancel');
+  registerRpc('tool:definitions', 'tool.definitions');
+  registerRpc('tool:permissions', 'tool.permissions');
+  registerRpc('tool:set-permission', 'tool.set_permission');
+  registerRpc('tool:resolve-approval', 'tool.resolve_approval');
+  registerRpc('workspace:get-config', 'workspace.get_config');
+  registerRpc('workspace:set-root', 'workspace.set_root');
+  registerRpc('schedule:get', 'schedule.get');
+  registerRpc('schedule:list', 'schedule.list');
+  registerRpc('schedule:create', 'schedule.create');
+  registerRpc('schedule:update', 'schedule.update');
+  registerRpc('schedule:delete', 'schedule.delete');
+  registerRpc('diary:list', 'diary.list');
+  registerRpc('diary:read', 'diary.read');
+  registerRpc('diary:create', 'diary.create');
+  registerRpc('diary:update', 'diary.update');
+  registerRpc('diary:delete', 'diary.delete');
+  registerRpc('diary:revisions', 'diary.revisions');
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

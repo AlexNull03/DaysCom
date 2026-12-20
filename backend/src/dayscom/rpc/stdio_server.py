@@ -6,12 +6,20 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from ..approvals import ApprovalService
 from ..chat import ChatService
 from ..credentials import CredentialStore, MemoryCredentialStore
 from ..database import Database
+from ..diary import DiaryService
+from ..documents import DocumentService
 from ..errors import ServiceError
+from ..permissions import PermissionService
+from ..processes import ProcessService
 from ..providers import ProviderService
+from ..schedule import ScheduleService
 from ..sessions import SessionService
+from ..tool_factory import build_tool_registry
+from ..workspace import WorkspaceService
 
 
 class RpcServer:
@@ -21,13 +29,25 @@ class RpcServer:
         credentials = MemoryCredentialStore() if os.environ.get("DAYS_COM_CREDENTIAL_STORE") == "memory" else CredentialStore()
         self.providers = ProviderService(self.db, credentials)
         self.sessions = SessionService(self.db)
-        self.chat = ChatService(self.sessions, self.providers, self.emit)
+        self.permissions = PermissionService(self.db)
+        self.approvals = ApprovalService(self.emit)
+        self.workspace = WorkspaceService(self.db, data_dir)
+        self.documents = DocumentService(self.workspace)
+        self.processes = ProcessService(self.workspace)
+        self.schedule = ScheduleService(self.db)
+        self.diary = DiaryService(self.db)
+        self.registry = build_tool_registry(
+            self.db, self.permissions, self.approvals, self.workspace,
+            self.documents, self.processes, self.schedule, self.diary,
+        )
+        self.chat = ChatService(self.sessions, self.providers, self.registry, self.emit)
         self.write_lock = asyncio.Lock()
         self.pending: set[asyncio.Task] = set()
 
     async def start(self) -> None:
         await self.db.connect()
         await self.sessions.recover_interrupted()
+        await self.workspace.initialize()
         while True:
             line = await asyncio.to_thread(sys.stdin.buffer.readline)
             if not line:
@@ -75,6 +95,23 @@ class RpcServer:
             "session.messages": lambda: self.sessions.messages(params["sessionId"]),
             "chat.send": lambda: self.chat.send(params["sessionId"], params["text"]),
             "chat.cancel": lambda: self.chat.cancel(params["sessionId"]),
+            "tool.definitions": lambda: self.registry.public_definitions(),
+            "tool.permissions": self.permissions.list,
+            "tool.set_permission": lambda: self.permissions.set(params["permission"], params["enabled"]),
+            "tool.resolve_approval": lambda: self.approvals.resolve(params["approvalId"], params["approved"]),
+            "workspace.get_config": self.workspace.get_config,
+            "workspace.set_root": lambda: self.workspace.set_root(params["path"]),
+            "schedule.list": lambda: self.schedule.list(params["rangeStart"], params["rangeEnd"], params.get("query", "")),
+            "schedule.get": lambda: self._read_schedule(params["eventId"]),
+            "schedule.create": lambda: self.schedule.create(params["event"]),
+            "schedule.update": lambda: self.schedule.update(params["eventId"], params["expectedVersion"], params["patch"], params.get("recurrenceScope", "series")),
+            "schedule.delete": lambda: self.schedule.delete(params["eventId"], params["expectedVersion"], params.get("recurrenceScope", "series")),
+            "diary.list": lambda: self.diary.list(params.get("dateFrom"), params.get("dateTo"), params.get("query", "")),
+            "diary.read": lambda: self._read_diary(params["entryId"]),
+            "diary.create": lambda: self.diary.create(params["entry"]),
+            "diary.update": lambda: self.diary.update(params["entryId"], params["expectedVersion"], params["patch"]),
+            "diary.delete": lambda: self.diary.delete(params["entryId"], params["expectedVersion"]),
+            "diary.revisions": lambda: self.diary.revisions(params["entryId"]),
         }
         handler = handlers.get(method)
         if not handler:
@@ -83,6 +120,14 @@ class RpcServer:
         if hasattr(result, "__await__"):
             return await result
         return result
+
+    async def _read_schedule(self, event_id: str) -> dict:
+        event = await self.schedule.get(event_id)
+        return event.model_dump(by_alias=True)
+
+    async def _read_diary(self, entry_id: str) -> dict:
+        entry = await self.diary.get(entry_id)
+        return entry.model_dump(by_alias=True)
 
     async def emit(self, event: dict) -> None:
         await self.write({"jsonrpc": "2.0", "method": "chat.event", "params": event})

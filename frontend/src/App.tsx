@@ -1,12 +1,20 @@
-import type { ChatEvent, ChatMessage, ProviderConfig, ProviderTemplate, SessionView } from '@dayscom/contracts';
+import type { ApprovalRequest, ChatEvent, ChatMessage, ProviderConfig, ProviderTemplate, SessionView } from '@dayscom/contracts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { applyChatEvent, estimateContextTokens, mergeMessages } from './chatState';
 import { SettingsDialog } from './SettingsDialog';
+import { SchedulePage } from './SchedulePage';
+import { DiaryPage } from './DiaryPage';
+import { FeatureAiControls } from './FeatureAiControls';
 
-const futureFeatures = ['阅读', '视频', '浏览器', '日程', '日记'];
+const futureFeatures = [
+  { name: '阅读', enabled: false }, { name: '视频', enabled: false }, { name: '浏览器', enabled: false },
+  { name: '日程', enabled: true, id: 'schedule' as const }, { name: '日记', enabled: true, id: 'diary' as const },
+];
 
 export default function App() {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [activeFeature, setActiveFeature] = useState<'chat' | 'schedule' | 'diary'>('chat');
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [templates, setTemplates] = useState<ProviderTemplate[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -55,6 +63,10 @@ export default function App() {
   }, [selectSession]);
 
   useEffect(() => window.daysCom.subscribe((event: ChatEvent) => {
+    if (event.type === 'approval.requested') {
+      setApproval(event);
+      return;
+    }
     if (event.type === 'tool.status') {
       setToolStatus(event.status === 'running' ? `正在使用 ${event.name}` : '工具调用完成');
       if (event.status === 'completed') window.setTimeout(() => setToolStatus(''), 1200);
@@ -134,8 +146,8 @@ export default function App() {
   return <div className="app-shell">
     <aside className="activity-rail" aria-label="功能导航">
       <div className="brand-mark" title="DaysCom">D</div>
-      <button className="rail-button active" aria-label="聊天">聊</button>
-      {futureFeatures.map((feature) => <button key={feature} className="rail-button" disabled title={`${feature}将在后续里程碑开放`}>{feature.slice(0, 1)}</button>)}
+      <button className={`rail-button ${activeFeature === 'chat' ? 'active' : ''}`} onClick={() => setActiveFeature('chat')} aria-label="聊天">聊</button>
+      {futureFeatures.map((feature) => <button key={feature.name} className={`rail-button ${'id' in feature && activeFeature === feature.id ? 'active' : ''}`} disabled={!feature.enabled} onClick={() => { if ('id' in feature && feature.id) setActiveFeature(feature.id); }} title={feature.enabled ? feature.name : `${feature.name}将在后续里程碑开放`} aria-label={feature.name}>{feature.name.slice(0, 1)}</button>)}
       <button className="rail-button settings-rail" onClick={() => setSettingsOpen(true)} aria-label="设置">设</button>
     </aside>
 
@@ -152,7 +164,7 @@ export default function App() {
       <button className="profile-settings" onClick={() => setSettingsOpen(true)}><span className="avatar">我</span><span><strong>本地用户</strong><small>模型与配置</small></span><span>›</span></button>
     </aside>
 
-    <main className="chat-main">
+    {activeFeature === 'chat' ? <main className="chat-main">
       <header className="chat-header"><div><h2>{currentSession?.title || '新会话'}</h2><p>{activeProvider ? `${activeProvider.name} · ${activeProvider.selectedModelId}` : '配置一个模型，开始聊天'}</p></div><button className="secondary-button" onClick={() => setSettingsOpen(true)}>模型设置</button></header>
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
       <section className="message-scroll" aria-label="会话消息">
@@ -184,17 +196,20 @@ export default function App() {
         </div>
         <p className="composer-hint">Enter 发送 · Shift + Enter 换行</p>
       </footer>
-    </main>
+    </main> : activeFeature === 'schedule' ? <SchedulePage /> : <DiaryPage />}
 
     <aside className="ai-sidebar">
       <header><span className="eyebrow">COMPANION</span><h3>陪伴设置</h3></header>
+      {activeFeature === 'chat' ? <>
       <section className="ai-card"><div className="switch-row"><span><strong>AI 对话</strong><small>当前主聊天</small></span><span className="status-pill">已开启</span></div></section>
       <section className="ai-card"><div className="switch-row"><span><strong>主动聊天</strong><small>将在 M6 开放</small></span><span className="status-pill muted">关闭</span></div></section>
+      </> : <FeatureAiControls feature={activeFeature} />}
       <label className="side-label">供应商<select value={activeProvider?.id || ''} onChange={(event) => switchProvider(event.target.value)}><option value="" disabled>未配置</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
       <div className="provider-detail"><span>模型</span><strong>{activeProvider?.selectedModelId || '未选择'}</strong><span>思考强度</span><strong>{activeProvider?.selectedReasoning || '默认'}</strong></div>
       <button className="secondary-button full-width" onClick={() => setSettingsOpen(true)}>管理供应商</button>
     </aside>
 
+    {approval && <div className="dialog-backdrop"><section className="approval-dialog" role="alertdialog" aria-label="工具操作确认"><span className="eyebrow">APPROVAL</span><h3>允许这次工具操作吗？</h3><p>Agent 请求执行 <strong>{approval.toolName}</strong>。请检查参数，本次允许只对此调用生效。</p><pre>{JSON.stringify(approval.arguments, null, 2)}</pre><footer><button className="danger-button" onClick={async () => { await window.daysCom.resolveApproval(approval.approvalId, false); setApproval(null); }}>拒绝</button><button className="primary-button" onClick={async () => { await window.daysCom.resolveApproval(approval.approvalId, true); setApproval(null); }}>允许本次操作</button></footer></section></div>}
     {settingsOpen && <SettingsDialog providers={providers} templates={templates} onClose={() => setSettingsOpen(false)} onSaved={(updated, closeAfter) => { setProviders(updated); if (closeAfter) setSettingsOpen(false); }} />}
   </div>;
 }

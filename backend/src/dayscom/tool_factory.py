@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from .approvals import ApprovalService
+from .database import Database
+from .diary import DiaryService
+from .documents import DocumentService
+from .permissions import PermissionService
+from .processes import ProcessService
+from .schedule import ScheduleService
+from .tool_registry import ToolContext, ToolDefinition, ToolRegistry
+from .workspace import WorkspaceService
+
+
+def schema(properties: dict, required: list[str] | None = None) -> dict:
+    return {"type": "object", "properties": properties, "required": required or [], "additionalProperties": False}
+
+
+def text(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+def build_tool_registry(
+    db: Database,
+    permissions: PermissionService,
+    approvals: ApprovalService,
+    workspace: WorkspaceService,
+    documents: DocumentService,
+    processes: ProcessService,
+    schedule: ScheduleService,
+    diary: DiaryService,
+) -> ToolRegistry:
+    registry = ToolRegistry(db, permissions, approvals)
+
+    def add(name: str, description: str, permission: str, parameters: dict, handler, approval: bool = False) -> None:
+        registry.register(ToolDefinition(name, description, permission, parameters, handler, approval))
+
+    def current_time(_args: dict, _context: ToolContext) -> dict:
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        return {"dateTime": now.isoformat(), "timeZone": "Asia/Shanghai", "weekday": now.strftime("%A")}
+
+    add("get_current_time", "获取用户当前的本地日期、时间和时区。询问现在几点或今天日期时使用。", "time.read", schema({}), current_time)
+    add("workspace_list", "列出 Agent 工作目录内的文件和子目录。路径必须相对工作区。", "workspace.read", schema({"path": text("相对目录，默认 .")}), lambda a, c: workspace.list(a.get("path", ".")))
+    add("workspace_read", "分块读取工作区文本文件。先读取返回的 nextCursor，再按需继续，不要一次假设读完全文。", "workspace.read", schema({
+        "path": text("相对文件路径"), "cursor": {"type": "integer", "minimum": 0}, "maxChars": {"type": "integer", "minimum": 1, "maximum": 20000},
+    }, ["path"]), lambda a, c: workspace.read(a["path"], a.get("cursor", 0), a.get("maxChars", 4000)))
+    add("workspace_write", "创建或完整覆盖工作区文本文件。修改已有文件时先读取并携带 expectedHash，版本冲突时重新读取。", "workspace.write", schema({
+        "path": text("相对文件路径"), "content": text("完整 UTF-8 正文"), "expectedHash": text("读取文件时取得的 SHA-256，可选"),
+    }, ["path", "content"]), lambda a, c: workspace.write(a["path"], a["content"], a.get("expectedHash")))
+    add("workspace_append", "向工作区文本文件末尾追加内容，不覆盖原内容。", "workspace.write", schema({"path": text("相对文件路径"), "content": text("追加正文")}, ["path", "content"]), lambda a, c: workspace.append(a["path"], a["content"]))
+    add("workspace_move", "移动工作区内文件或目录；目标存在时拒绝覆盖。需要用户本次确认。", "workspace.write", schema({"source": text("源相对路径"), "destination": text("目标相对路径")}, ["source", "destination"]), lambda a, c: workspace.move(a["source"], a["destination"]), True)
+    add("workspace_delete", "删除工作区内文件或目录，操作不可撤销，需要用户本次确认。", "workspace.write", schema({"path": text("待删除相对路径")}, ["path"]), lambda a, c: workspace.delete(a["path"]), True)
+    add("file_read_document", "读取工作区中的 TXT、Markdown、DOCX、PPTX 或 PDF。PDF 可用 pageRange=1-5 限制页码。", "workspace.read", schema({"path": text("相对文件路径"), "pageRange": text("PDF 页码范围，如 1-5")}, ["path"]), lambda a, c: documents.read(a["path"], a.get("pageRange")))
+    add("file_write_document", "在工作区写入 TXT、Markdown、JSON、DOCX、PPTX 或 PDF；内容使用简单段落和 Markdown 标题，不保留复杂原始排版。", "workspace.write", schema({"path": text("目标相对路径，扩展名决定格式"), "content": text("文档正文")}, ["path", "content"]), lambda a, c: documents.write(a["path"], a["content"]))
+    add("code_execute", "执行工作区内已有 Python 脚本，返回退出码、输出和受管输出文件。先用 workspace_write 创建脚本。", "code.execute", schema({
+        "entryPath": text("相对 .py 入口路径"), "args": {"type": "array", "items": {"type": "string"}}, "timeoutMs": {"type": "integer", "minimum": 100, "maximum": 60000},
+    }, ["entryPath"]), lambda a, c: processes.execute_code(a["entryPath"], a.get("args", []), a.get("timeoutMs", 10000)))
+    add("shell_execute", "执行 CMD、PowerShell 或 Bash 命令。权限开启后每次仍需用户确认；超时返回退出码与输出文件。", "shell.execute", schema({
+        "shell": {"type": "string", "enum": ["cmd", "powershell", "bash"]}, "command": text("要执行的命令"), "cwd": text("相对工作区目录，默认 ."), "timeoutMs": {"type": "integer", "minimum": 100, "maximum": 60000},
+    }, ["shell", "command"]), lambda a, c: processes.execute_shell(a["shell"], a["command"], a.get("cwd", "."), a.get("timeoutMs", 10000)), True)
+    add("process_read_output", "分页读取 code_execute 或 shell_execute 返回的 outputPath。", "workspace.read", schema({"path": text("受管输出路径"), "cursor": {"type": "integer", "minimum": 0}, "maxChars": {"type": "integer", "minimum": 1, "maximum": 20000}}, ["path"]), lambda a, c: processes.read_output(a["path"], a.get("cursor", 0), a.get("maxChars", 4000)))
+
+    async def list_schedule(args: dict, _context: ToolContext):
+        now = datetime.now(UTC)
+        return await schedule.list(args.get("rangeStart", (now - timedelta(days=7)).isoformat()), args.get("rangeEnd", (now + timedelta(days=30)).isoformat()), args.get("query", ""))
+
+    add("schedule_list", "按时间范围查询日程；创建或修改前先用它取得 eventId 和 version。", "schedule.read", schema({"rangeStart": text("带时区 ISO 时间"), "rangeEnd": text("带时区 ISO 时间"), "query": text("标题、说明或地点关键词")}), list_schedule)
+    add("schedule_create", "创建日程。event 字段包含 title、allDay，以及 startAtUtc/endAtUtc 或 startDate/endDate。", "schedule.write", schema({"event": {"type": "object"}}, ["event"]), lambda a, c: schedule.create(a["event"]))
+    add("schedule_update", "按 eventId 和 expectedVersion 修改日程；版本冲突时重新查询，不自动覆盖。", "schedule.write", schema({"eventId": text("日程 ID"), "expectedVersion": {"type": "integer", "minimum": 1}, "patch": {"type": "object"}, "recurrenceScope": {"type": "string", "enum": ["series"]}}, ["eventId", "expectedVersion", "patch"]), lambda a, c: schedule.update(a["eventId"], a["expectedVersion"], a["patch"], a.get("recurrenceScope", "series")))
+    add("schedule_delete", "删除日程，需要用户本次确认和正确的 expectedVersion。", "schedule.write", schema({"eventId": text("日程 ID"), "expectedVersion": {"type": "integer", "minimum": 1}, "recurrenceScope": {"type": "string", "enum": ["series"]}}, ["eventId", "expectedVersion"]), lambda a, c: schedule.delete(a["eventId"], a["expectedVersion"], a.get("recurrenceScope", "series")), True)
+    add("diary_list", "按日期或关键词列出 AI 可访问的日记；禁止 AI 访问的单篇不会出现。", "diary.read", schema({"dateFrom": text("YYYY-MM-DD"), "dateTo": text("YYYY-MM-DD"), "query": text("标题、正文或标签关键词")}), lambda a, c: diary.list(a.get("dateFrom"), a.get("dateTo"), a.get("query", ""), actor="ai"))
+    async def read_diary(args: dict, _context: ToolContext):
+        entry = await diary.get(args["entryId"], actor="ai")
+        return entry.model_dump(by_alias=True)
+
+    add("diary_read", "读取指定日记正文。单篇禁止 AI 访问时返回 permission_denied。", "diary.read", schema({"entryId": text("日记 ID")}, ["entryId"]), read_diary)
+    add("diary_create", "以 AI 作者身份创建日记，不能冒充用户作者。entry 包含 entryDate、title、contentMarkdown、tags。", "diary.write", schema({"entry": {"type": "object"}}, ["entry"]), lambda a, c: diary.create(a["entry"], actor="ai"))
+    add("diary_update", "按 entryId 和 expectedVersion 修改 AI 可访问日记；保留修改历史。", "diary.write", schema({"entryId": text("日记 ID"), "expectedVersion": {"type": "integer", "minimum": 1}, "patch": {"type": "object"}}, ["entryId", "expectedVersion", "patch"]), lambda a, c: diary.update(a["entryId"], a["expectedVersion"], a["patch"], actor="ai"))
+    add("diary_delete", "删除 AI 可访问日记，需要用户本次确认和正确的 expectedVersion。", "diary.write", schema({"entryId": text("日记 ID"), "expectedVersion": {"type": "integer", "minimum": 1}}, ["entryId", "expectedVersion"]), lambda a, c: diary.delete(a["entryId"], a["expectedVersion"], actor="ai"), True)
+    return registry

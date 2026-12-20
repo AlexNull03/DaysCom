@@ -1,5 +1,6 @@
 import type { ProviderConfig, ProviderTemplate } from '@dayscom/contracts';
 import { useState } from 'react';
+import { ToolSettings } from './ToolSettings';
 
 interface Props {
   providers: ProviderConfig[];
@@ -125,6 +126,7 @@ export function SettingsDialog({ providers, templates, onClose, onSaved }: Props
         <label>默认思考强度<select value={selectedReasoning} onChange={(event) => setSelectedReasoning(event.target.value)}>{reasoning.split(/[,，]/).filter(Boolean).map((item) => <option key={item}>{item}</option>)}</select></label>
       </div>
       <p className="settings-note">能力标记需要按具体模型验证。CAI API 等实验模板不会自动获得搜索、文件或视频能力。</p>
+      <details className="advanced-settings"><summary>工具权限与工作区</summary><ToolSettings /></details>
       {error && <div className="form-error" role="alert">{error}</div>}
       {notice && <div className="form-notice" role="status">{notice}</div>}
       <footer><button className="secondary-button" onClick={onClose}>取消</button><button className="primary-button" disabled={busy || !name || !baseUrl || !modelId} onClick={save}>{busy ? '保存中…' : '保存并启用'}</button></footer>

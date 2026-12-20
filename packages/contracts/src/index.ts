@@ -76,7 +76,65 @@ export type ChatEvent =
   | { type: 'message.delta'; sessionId: string; runId: string; messageId: string; delta: string }
   | { type: 'message.completed'; sessionId: string; runId: string; messageId: string; content: string; status: MessageStatus }
   | { type: 'message.error'; sessionId: string; runId: string; messageId: string; code: string; message: string }
-  | { type: 'tool.status'; sessionId: string; runId: string; name: string; status: 'running' | 'completed' };
+  | { type: 'tool.status'; sessionId: string; runId: string; name: string; status: 'running' | 'completed' }
+  | ({ type: 'approval.requested' } & ApprovalRequest);
+
+export interface ToolPermission {
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  risk: 'low' | 'medium' | 'high';
+}
+
+export interface WorkspaceConfig {
+  root: string;
+  defaultRoot: string;
+}
+
+export interface ScheduleEvent {
+  id: string;
+  title: string;
+  description: string;
+  location: string;
+  allDay: boolean;
+  startAtUtc: string | null;
+  endAtUtc: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  timeZone: string;
+  recurrenceRule: string;
+  recurrenceSeriesId: string | null;
+  reminders: number[];
+  status: 'pending' | 'completed' | 'cancelled';
+  tags: string[];
+  color: string;
+  version: number;
+  occurrenceId: string | null;
+}
+
+export type ScheduleEventInput = Partial<ScheduleEvent> & { title: string };
+
+export interface DiaryEntry {
+  id: string;
+  entryDate: string;
+  title: string;
+  contentMarkdown: string;
+  authorType: 'user' | 'ai';
+  tags: string[];
+  agentAccess: 'inherit' | 'allow' | 'deny';
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApprovalRequest {
+  approvalId: string;
+  sessionId: string;
+  runId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+}
 
 export interface DaysComApi {
   listProviders(): Promise<ProviderConfig[]>;
@@ -93,5 +151,20 @@ export interface DaysComApi {
   getMessages(sessionId: string): Promise<ChatMessage[]>;
   sendMessage(sessionId: string, text: string): Promise<SendMessageResult>;
   cancelRun(sessionId: string): Promise<void>;
+  listToolPermissions(): Promise<ToolPermission[]>;
+  setToolPermission(permission: string, enabled: boolean): Promise<ToolPermission[]>;
+  resolveApproval(approvalId: string, approved: boolean): Promise<void>;
+  getWorkspaceConfig(): Promise<WorkspaceConfig>;
+  setWorkspaceRoot(path: string): Promise<WorkspaceConfig>;
+  getScheduleEvent(eventId: string): Promise<ScheduleEvent>;
+  listSchedule(rangeStart: string, rangeEnd: string, query?: string): Promise<ScheduleEvent[]>;
+  createScheduleEvent(event: ScheduleEventInput): Promise<ScheduleEvent>;
+  updateScheduleEvent(eventId: string, expectedVersion: number, patch: Partial<ScheduleEvent>, recurrenceScope?: 'series'): Promise<ScheduleEvent>;
+  deleteScheduleEvent(eventId: string, expectedVersion: number, recurrenceScope?: 'series'): Promise<void>;
+  listDiary(dateFrom?: string, dateTo?: string, query?: string): Promise<DiaryEntry[]>;
+  createDiary(entry: Partial<DiaryEntry>): Promise<DiaryEntry>;
+  updateDiary(entryId: string, expectedVersion: number, patch: Partial<DiaryEntry>): Promise<DiaryEntry>;
+  deleteDiary(entryId: string, expectedVersion: number): Promise<void>;
+  getDiaryRevisions(entryId: string): Promise<DiaryEntry[]>;
   subscribe(listener: (event: ChatEvent) => void): () => void;
 }

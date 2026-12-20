@@ -1,10 +1,7 @@
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from agents import Agent, ModelSettings, RunConfig, Runner, function_tool
+from agents import Agent, ModelSettings, RunConfig, Runner
 from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_responses import OpenAIResponsesModel
 from openai import AuthenticationError, RateLimitError
@@ -12,22 +9,17 @@ from openai import AuthenticationError, RateLimitError
 from .errors import ServiceError
 from .providers import ProviderService
 from .sessions import SessionService
-
-
-@function_tool
-def get_current_time() -> str:
-    """获取用户当前的本地日期、时间和时区。用户询问现在几点、今天日期或安排与时间有关的对话时使用。"""
-    now = datetime.now(ZoneInfo("Asia/Shanghai"))
-    return json.dumps({"dateTime": now.isoformat(), "timeZone": "Asia/Shanghai", "weekday": now.strftime("%A")}, ensure_ascii=False)
+from .tool_registry import ToolContext, ToolRegistry
 
 
 EventSink = Callable[[dict], Awaitable[None]]
 
 
 class ChatService:
-    def __init__(self, sessions: SessionService, providers: ProviderService, emit: EventSink):
+    def __init__(self, sessions: SessionService, providers: ProviderService, registry: ToolRegistry, emit: EventSink):
         self.sessions = sessions
         self.providers = providers
+        self.registry = registry
         self.emit = emit
         self.tasks: dict[str, asyncio.Task] = {}
 
@@ -74,7 +66,7 @@ class ChatService:
                 ),
                 model=model,
                 model_settings=settings,
-                tools=[get_current_time],
+                tools=self.registry.sdk_tools(ToolContext(session_id, run_id)),
             )
             history = await self.sessions.history_for_run(session_id, run_id)
             result = Runner.run_streamed(
