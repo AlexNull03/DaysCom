@@ -1,5 +1,7 @@
 """Combine a user selected PDF and its normalized edit layer in an isolated process."""
+import base64
 import hashlib
+from reportlab.lib.utils import ImageReader
 import io
 import json
 import sys
@@ -47,6 +49,10 @@ def merge(data, edits, output):
                     for x, y in entry["points"][1:]:
                         line.lineTo(x * width, (1 - y) * height)
                     canvas.drawPath(line)
+                elif entry["type"] == "image":
+                    image = ImageReader(io.BytesIO(base64.b64decode(entry["src"].split(",", 1)[1], validate=True)))
+                    canvas.drawImage(image, entry["x"] * width, (1-entry["y"]-entry["h"]) * height,
+                                     width*entry["w"],height*entry["h"],mask="auto")
                 elif entry["type"] == "text":
                     canvas.setFillColor(ink)
                     canvas.setFont("STSong-Light", entry["size"])

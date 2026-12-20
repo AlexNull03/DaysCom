@@ -35,6 +35,7 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition('reader_current_page','经授权读取提问时的文档页码、当前页最多 12000 字符的原文和前 100 个批注摘要。图片只给位置，不含画面。权限关闭返回 PERMISSION_DENIED。','reader',{}),
     Definition("planner_query", "在已挂载的日历或日记界面查询。需要相应读取授权和用户确认，按日期查询。最多返回 20 项。", "planner_query", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
@@ -150,7 +151,16 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation in ('planner_query','planner_change'):
+            if definition.operation == 'reader':
+                snapshot = self.service.reading_contexts.get(context.run_id)
+                if not snapshot or self.service.storage.pref('reader.read')!='on':
+                    raise Failure('PERMISSION_DENIED','请先开启本文件的 AI 伴读权限。')
+                await self.emit_approval(context,trace,'发送当前页原文和批注摘要',{
+                    'external':context.provider['base_url'], 'query':f"{snapshot['name']} · 第 {snapshot['page']} 页"})
+                if snapshot is not self.service.reading_contexts.get(context.run_id) or self.service.storage.pref('reader.read')!='on':
+                    raise Failure('STALE_TARGET','文件或授权已发生变化。')
+                data = {k:snapshot[k] for k in ('page','text','name','annotations')}
+            elif definition.operation in ('planner_query','planner_change'):
                 data = await self.planner(context, definition.operation, args, trace)
             elif definition.operation == "browser":
                 data = await self.browser(context, args, trace)

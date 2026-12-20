@@ -7,7 +7,7 @@ const path = require('node:path');
 const LIMIT = 20 * 1024 * 1024;
 const MAX_LAYER = 1_000_000;
 const COLOURS = ['#da4644', '#4864c9', '#e5a62b', '#1e8762', '#25283b'];
-const TYPES = new Set(['ink', 'text']);
+const TYPES = new Set(['ink','text','image']);
 
 function validateLayer(layer) {
   if (!Array.isArray(layer) || layer.length > 1500 || Buffer.byteLength(JSON.stringify(layer)) > MAX_LAYER) {
@@ -27,7 +27,9 @@ function validateLayer(layer) {
           !Array.isArray(point) || point.length !== 2 || !point.every(coordinate)))) {
       throw new Error('有笔画超出页面范围。');
     }
-    if (item.type === 'text' && (!coordinate(item.x) || !coordinate(item.y) ||
+    if (item.type === 'image' && (!coordinate(item.x) || !coordinate(item.y) || !coordinate(item.w) || !coordinate(item.h) ||
+        !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(item.src))) throw new Error('批注图片无效。');
+    if (item.type === 'text'  && (!coordinate(item.x) || !coordinate(item.y) ||
         typeof item.text !== 'string' || !item.text.trim() || item.text.length > 500 || !number(item.size, 9, 32))) {
       throw new Error('文本批注的位置或大小无效。');
     }
@@ -49,13 +51,13 @@ async function readPdf(file) {
   } finally { await reader.close(); }
 }
 
-function exportPdf(python, cwd, args, layer) {
+function exportPdf(python, cwd, args, layer, moduleName = 'dayscom.pdf_export') {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, PYTHONUTF8: '1' };
     for (const key of Object.keys(env)) {
       if (/^(?:PYTHONPATH|PYTHONHOME|OPENAI_.*|.*_API_KEY)$/i.test(key)) delete env[key];
     }
-    const child = spawn(python, ['-m', 'dayscom.pdf_export', ...args], {
+    const child = spawn(python, ['-m', moduleName, ...args], {
       cwd, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env,
     });
     let timedOut = false;
@@ -68,6 +70,8 @@ function exportPdf(python, cwd, args, layer) {
     child.once('close', code => {
       clearTimeout(timer);
       if (code === 0) resolve();
+      else if (moduleName === 'dayscom.convert') reject(new Error(code === 4 ? '未找到 LibreOffice，请检查 soffice 安装路径。' :
+        code === 5 ? '请选择 UTF-8 编码的文本。' : '转换失败，请检查文件格式、大小和访问权限。'));
       else reject(new Error(timedOut ? 'PDF 导出超时。批注仍保留。' :
         code === 3 ? '原文件已变更，请重新打开。' : 'PDF 或批注无法合成。原件保持原样。'));
     });
@@ -89,8 +93,23 @@ class Reader {
     if (this.busy) throw new Error('请先等待保存或导出结束。');
     if (!/^[a-f0-9]{32}$/.test(profile)) throw new Error('请先选择本机用户。');
     const generation = ++this.generation;
-    const file = await fs.realpath(picked);
-    if (path.extname(file).toLowerCase() !== '.pdf') throw new Error('当前阅读控件可打开 PDF。');
+    const original = await fs.realpath(picked);
+    let file = original;
+    if (path.extname(original).toLowerCase() !== '.pdf') {
+      const info = await fs.stat(original);
+      if (!info.isFile() || info.size > LIMIT) throw new Error('原件应在 20 MiB 内。');
+      const key = createHash('sha256').update(path.extname(original)).update(await fs.readFile(original)).digest('hex');
+      const folder = path.join(this.folder, profile, 'derived');
+      await fs.mkdir(folder, { recursive: true });
+      file = path.join(folder, key + '.pdf');
+      if (!(await fs.stat(file).catch(() => null))) {
+        const temp = path.join(folder, randomUUID() + '.pdf');
+        try {
+          await exportPdf(this.python,this.serviceDir,[original,temp],null,'dayscom.convert');
+          await fs.rename(temp,file);
+        } finally { await fs.rm(temp,{force:true}).catch(()=>{}); }
+      }
+    }
     const data = await readPdf(file);
     const digest = createHash('sha256').update(data).digest('hex');
     const id = randomUUID();
@@ -105,8 +124,8 @@ class Reader {
       if (error.code !== 'ENOENT') throw new Error('已保存的批注无法读取。原文件保持原样。');
     }
     if (generation !== this.generation) throw new Error('打开请求已过期。');
-    this.item = { id, epoch, file, digest, folder, annotationPath };
-    return { id, name: path.basename(file), bytes: new Uint8Array(data), layer };
+    this.item = { id, epoch, file, digest, folder, annotationPath, original, name:path.basename(original) };
+    return { id, name: path.basename(original), bytes: new Uint8Array(data), layer };
   }
 
   get(id, epoch) {

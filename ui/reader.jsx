@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BookOpen, ChevronLeft, ChevronRight, Download, Eraser, FolderOpen, Minus, Pencil, Plus, Redo2,
+  ImagePlus, Move, BookOpen, ChevronLeft, ChevronRight, Download, Eraser, FolderOpen, Minus, Pencil, Plus, Redo2,
   Save, Type, Undo2, X,
 } from 'lucide-react';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
@@ -69,19 +69,21 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
       aria-label={`第 ${page} 页批注图层`}
       onPointerDown={event => {
         if (!box || action === 'view' || event.button !== 0) return;
-        if (action === 'ink') event.currentTarget.setPointerCapture(event.pointerId);
+        if (['ink','move'].includes(action)) event.currentTarget.setPointerCapture(event.pointerId);
         pointer('down', page, point(event), event.target.dataset.mark);
       }}
       onPointerMove={event => {
-        if (action === 'ink' && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('move', page, point(event));
+        if (['ink','move'].includes(action) && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('move', page, point(event));
       }}
       onPointerUp={event => {
-        if (action === 'ink' && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('up', page, point(event));
+        if (['ink','move'].includes(action) && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('up', page, point(event));
       }} onPointerCancel={() => pointer('cancel', page)}>
       {things.map(item => item.type === 'ink' ?
         <polyline key={item.id} data-mark={item.id} points={item.points.map(([x, y]) =>
           `${x * dimensions.width},${y * dimensions.height}`).join(' ')} fill="none" stroke={item.color}
           strokeWidth={item.width} strokeLinecap="round" strokeLinejoin="round" /> :
+        item.type === 'image' ? <image key={item.id} data-mark={item.id} href={item.src} x={item.x*dimensions.width} y={item.y*dimensions.height}
+          width={item.w*dimensions.width} height={item.h*dimensions.height} preserveAspectRatio="none"/> :
         <text key={item.id} fill={item.color} fontSize={item.size} data-mark={item.id}>
           {item.text.split('\n').map((line, index) => <tspan key={index} data-mark={item.id}
             x={item.x * dimensions.width} y={item.y * dimensions.height + index * item.size * 1.18}>{line}</tspan>)}
@@ -90,7 +92,7 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
   </div>;
 }
 
-export default function Reader({ shown, epoch, allowOpen, guard }) {
+export default function Reader({ shown, epoch, allowOpen, guard, reference, onResource }) {
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     const refresh = event => { if (event.detail === 'reader') setRefreshKey(key => key + 1); };
@@ -106,7 +108,19 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
   const [draft, setDraft] = useState(null), [past, setPast] = useState([]), [future, setFuture] = useState([]);
   const [problem, setProblem] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState('');
   const ink = useRef(null), scroller = useRef(null);
+  const file = useRef(null), dragging = useRef(null);
+  const [selected, select] = useState('');
   const dirty = layer !== saved;
+  useEffect(() => {
+    reference.current = async () => {
+      if (!pdf || !asset) throw new Error('请先打开可读的文档。');
+      const current = await pdf.getPage(page);
+      const content = await current.getTextContent();
+      return { id:asset.id, page, text:content.items.map(item=>item.str).join(' ').slice(0,12000),
+        annotations:layer.filter(m=>m.page===page).slice(0,100).map(({src,...item}) => item.type==='ink' ? {type:'ink',color:item.color,points:item.points.slice(0,3)} : item) };
+    };
+    return () => { reference.current = null; };
+  },[asset,pdf,page,layer]);
   const call = (operation, params) => window.desktop.reader(operation, params ?? {}, epoch).then(unwrap);
 
   useEffect(() => {
@@ -143,6 +157,7 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
   }
 
   function reset(next) {
+    onResource(next?.id || null);
     const marks = next?.layer ?? [];
     ink.current = null;
     setDraft(null); setLayer(marks); setSaved(marks); setPast([]); setFuture([]);
@@ -182,6 +197,19 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
 
   function pointer(event, currentPage, point, id) {
     if (busy) return;
+    if (action === 'move') {
+      if (event === 'down') {
+        const mark = layer.find(m=>m.id===id && m.type!=='ink');
+        select(mark?.id || ''); dragging.current = mark ? {mark,point} : null;
+      } else if (dragging.current && event === 'up') {
+        const {mark,point:start} = dragging.current;
+        const x = Math.max(0,Math.min(1-(mark.w || 0),mark.x + point[0]-start[0]));
+        const y = Math.max(0,Math.min(1-(mark.h || 0),mark.y + point[1]-start[1]));
+        apply(layer.map(m=>m.id === mark.id?{...m,x,y}:m));
+        dragging.current = null;
+      } else if (event === 'cancel') dragging.current = null;
+      return;
+    }
     if (event === 'cancel') { ink.current = null; setDraft(null); return; }
     if (action === 'erase' && event === 'down') {
       if (id) apply(layer.filter(mark => mark.id !== id));
@@ -204,13 +232,39 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
     }
   }
 
+  async function insertImage(source) {
+    if (!source) return;
+    await work('正在插入图片…', async () => {
+      if (source.size>10*1024*1024 || !['image/png','image/jpeg','image/webp'].includes(source.type)) throw new Error('请选择 10 MiB 内的 PNG、JPEG 或 WebP。');
+      const bitmap = await createImageBitmap(source);
+      const scale = Math.min(1,900 / Math.max(bitmap.width,bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1,Math.round(bitmap.width*scale)); canvas.height = Math.max(1,Math.round(bitmap.height*scale));
+      const ctx = canvas.getContext('2d'); ctx.fillStyle='white'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(bitmap,0,0,canvas.width,canvas.height); bitmap.close();
+      const box = (await pdf.getPage(page)).getViewport({scale:1});
+      const ratio = (canvas.height / canvas.width) * (box.width / box.height);
+      const w=Math.min(.35,.55/ratio), h=w*ratio;
+      const mark = {id:crypto.randomUUID(),page,type:'image',x:.12,y:.12,w,h,color,src:canvas.toDataURL('image/jpeg',.83)};
+      if (new Blob([JSON.stringify([...layer,mark])]).size>1000000) throw new Error('图层已接近 1 MB 上限，请使用较小图片。');
+      apply([...layer,mark]);select(mark.id);setAction('move');
+    });
+  }
+  const selectedMark=layer.find(m=>m.id===selected && m.page===page);
+  function resize(scale) {
+    const m=selectedMark;
+    if (!m) return;
+    const factor=m.type==='image'?Math.min(scale,(1-m.x)/m.w,(1-m.y)/m.h):scale;
+    const updated=m.type==='image'?{...m,w:m.w*factor,h:m.h*factor}:{...m,size:Math.min(32,Math.max(9,m.size*scale))};
+    apply(layer.map(item=>item.id===m.id?updated:item));
+  }
   const pages = pdf ? continuous ? Array.from({ length: pdf.numPages }, (_, i) => i + 1) : [page] : [];
-  const actions = [['view', '阅读'], ['ink', '手写', Pencil], ['erase', '擦除笔画或文本', Eraser], ['text', '文本批注', Type]];
+  const actions = [['view', '阅读'], ['ink', '手写', Pencil], ['erase', '擦除笔画或文本', Eraser], ['text', '文本批注', Type], ['move','移动对象',Move]];
   return <section className="reader-pane" hidden={!shown} aria-label="PDF 阅读">
     <div className="reader-top">
       <div className="header-leading"><BookOpen size={17} /><strong className="ellipsis" title={asset?.name}>{asset?.name ?? '本地文档'}</strong></div>
       <div className="button-line"><button className="button button--small" type="button" onClick={open} disabled={!!busy || !allowOpen}>
-        <FolderOpen size={16} />打开 PDF</button>{asset && <IconButton icon={X} label="关闭文档" onClick={close} disabled={!!busy} />}</div>
+        <FolderOpen size={16} />打开文档</button>{asset && <IconButton icon={X} label="关闭文档" onClick={close} disabled={!!busy} />}</div>
     </div>
     <ErrorNotice message={problem} onClose={() => setProblem('')} />
     {busy && <p className="muted" role="status">{busy}</p>}
@@ -233,7 +287,11 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
       <div className="reader-tools" aria-label="批注控件">
         {actions.map(([key, label, Icon]) => <button className="button button--small" aria-pressed={key === action}
           key={key} type="button" onClick={() => setAction(key)}>{Icon && <Icon size={14} />}{label}</button>)}
-        {action !== 'view' && action !== 'erase' && <label><span className="sr-only">颜色</span>
+        <input type="file" hidden accept="image/png,image/jpeg,image/webp" ref={file} onChange={e=>{insertImage(e.target.files[0]);e.target.value='';}}/>
+        <button className="button button--small" onClick={()=>file.current.click()}><ImagePlus size={14}/>插入图片</button>
+        {action==='move' && selectedMark && <><button className="button button--small" onClick={()=>resize(1.15)}>放大对象</button>
+          <button className="button button--small" onClick={()=>resize(.85)}>缩小对象</button></>}
+        {action !== 'view'  && action !== 'erase' && <label><span className="sr-only">颜色</span>
           <select value={color} onChange={e => setColor(e.target.value)}>
             {colors.map((value, index) => <option value={value} key={value}>{['红', '蓝', '金', '绿', '墨'][index]}</option>)}
           </select></label>}
@@ -259,8 +317,8 @@ export default function Reader({ shown, epoch, allowOpen, guard }) {
           marks={layer.filter(mark => mark.page === number)} draft={draft} action={action} pointer={pointer}
           notify={number => jump(number, false)} recover={setProblem} continuous={continuous} />)}
       </div>
-    </> : <div className="video-empty"><BookOpen size={35} /><h1>阅读本地 PDF</h1>
-      <p>{asset && !problem ? '正在载入文档…' : '打开文档后可以翻页并单独保存批注。'}</p></div>}
+    </> : <div className="video-empty"><BookOpen size={35} /><h1>阅读文档与图片</h1>
+      <p>{asset && !problem ? '正在载入文档…' : '支持 PDF、Office 文档、文本和常见图片。'}</p></div>}
     {text && <Modal title="文本批注" onClose={() => setText(null)}>
       <form onSubmit={e => {
         e.preventDefault();

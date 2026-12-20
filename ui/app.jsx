@@ -101,6 +101,8 @@ export default function App() {
   const scroller = useRef(null);
   const input = useRef(null);
   const readerGuard = useRef(null);
+  const readerReference = useRef(null);
+  const [book,setBook] = useState(null);
   const R = refs.current;
   const user = state.profiles.find(profile => profile.id === state.profile);
   const model = state.models.find(item => item.id === state.selected_model);
@@ -321,8 +323,9 @@ export default function App() {
     const position = withVideo && videoReading && player.current && videoBinding === id
       ? { id: video.id, time_ms: Math.round(player.current.currentTime * 1000) } : undefined;
     try {
+      const reading = options.scene === 'reader' && state.rights['reader.read'] ? await readerReference.current?.() : null;
       await persistDraft();
-      const setup = { ...options, id, model_id: model.id, effort: model.effort, video: position };
+      const setup = { ...options, id, model_id: model.id, effort: model.effort, video: position, reading };
       const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
         await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
       if (R.current === id && R.epoch === epoch && !retryId) {
@@ -466,7 +469,7 @@ export default function App() {
   ];
   const activeArea = areas.find(entry => entry[0] === area);
   const linked = state.conversations.find(c => c.id === bindings[area]);
-  const localScene = user && ['calendar','diary'].includes(area);
+  const localScene = user && ['calendar','diary','reader'].includes(area);
 
   const approval = approvals[0];
   const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
@@ -487,7 +490,7 @@ export default function App() {
     <div className={`workbench ${hiddenLeft && !compact ? 'hide-left' : ''} ${rightShown ? 'workbench--inspector' : ''}`}>
     {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
     <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
-      videoBinding={videoBinding} webBinding={webBinding}
+      readingBinding={bindings.reader} videoBinding={videoBinding} webBinding={webBinding}
       create={direct(newConversation)} choose={id => choose(id, { focus: true }).catch(display)}
       menuAction={direct(menuAction)} user={user} openSettings={showSettings} openUsers={showUsers}
       show={side} close={() => compact ? setSide(false) : setHiddenLeft(true)} folded={folded} setFolded={setFolded} />
@@ -533,7 +536,8 @@ export default function App() {
       {connection === 'ready' && !switching && (readerUsed || area === 'reader') &&
         <Suspense fallback={area === 'reader' ? <p className="unavailable" role="status">正在打开阅读器…</p> : null}>
           <Reader key={`reader/${state.profile ?? 'empty'}`} shown={area === 'reader'}
-            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} />
+            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference}
+            onResource={id=>{setBook(id);setBindings(old=>({...old,reader:null}));setSceneChat('');}} />
         </Suspense>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
         <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
@@ -561,7 +565,7 @@ export default function App() {
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
     <RightPanel exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
       openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
-      scene={localScene ? {kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
+      scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
         detach:()=>{setBindings(old => ({...old,[area]:null}));setSceneChat('');},
         permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();})} : null}

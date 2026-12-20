@@ -136,8 +136,9 @@ if (!app.requestSingleInstanceLock()) {
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
       if (method === 'chat.send' || method === 'chat.retry') {
         const context = method === 'chat.send' && params.video ? video.snapshot(params.video, epoch) : null;
+        const reading = method === 'chat.send' && params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
         const web = method === 'chat.send' && params.web && browser?.view ? browser.control.grant() : null;
-        return bridge.send(method, { ...params, video: context, web }, epoch);
+        return bridge.send(method, { ...params, video: context, web, reading }, epoch);
       }
       const result = await bridge.send(method, params, epoch);
       if (method === 'profile.activate' && result.ok && result.data.epoch !== profileEpoch) {
@@ -174,16 +175,20 @@ if (!app.requestSingleInstanceLock()) {
         let data = null;
         if (operation === 'open') {
           const selected = await dialog.showOpenDialog(window, {
-            title: '打开本地 PDF', properties: ['openFile'], filters: [{ name: 'PDF', extensions: ['pdf'] }],
+            title: '打开阅读文件', properties: ['openFile'], filters: [{ name: '文档与图片', extensions: ['pdf','doc','docx','ppt','pptx','txt','md','markdown','html','htm','png','jpg','jpeg','webp','tif','tiff','bmp'] }],
           });
-          if (!selected.canceled && epoch === profileEpoch) data = await reader.open(selected.filePaths[0], epoch, profileId);
+          if (!selected.canceled && epoch === profileEpoch) {
+            const previous = reader.item?.id;
+            data = await reader.open(selected.filePaths[0], epoch, profileId);
+            if (previous) await bridge.send('reader.revoke',{id:previous},epoch);
+          }
         } else {
           const item = reader.get(params.id, epoch);
-          if (operation === 'close') reader.close();
+          if (operation === 'close') { reader.close(); await bridge.send('reader.revoke',{id:item.id},epoch); }
           else if (operation === 'save') data = await reader.save(item, params.layer);
           else if (operation === 'export') {
             const target = await dialog.showSaveDialog(window, {
-              title: '导出带批注的 PDF', defaultPath: path.basename(item.file, '.pdf') + '-批注.pdf',
+              title: '导出带批注的 PDF', defaultPath: path.parse(item.name).name + '-批注.pdf',
               filters: [{ name: 'PDF', extensions: ['pdf'] }],
             });
             if (!target.canceled && epoch === profileEpoch && reader.get(params.id, epoch) === item) {

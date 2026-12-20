@@ -18,7 +18,7 @@ export function Brand() {
 }
 
 export function Sidebar({ state, area, setArea, current, create, choose, menuAction, user, openSettings,
-  openUsers, show, close, folded, setFolded, videoBinding, webBinding }) {
+  openUsers, show, close, folded, setFolded, videoBinding, webBinding, readingBinding }) {
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [menu, setMenu] = useState(null);
@@ -46,6 +46,7 @@ export function Sidebar({ state, area, setArea, current, create, choose, menuAct
           {rows.map(row => <div key={row.id} className={current === row.id ? 'session-row active' : 'session-row'}>
             <button className="session-choice" aria-current={current === row.id ? 'page' : undefined}
               title={row.title} onClick={() => choose(row.id)}><MessageSquare size={14} /><span>{row.title}</span></button>
+            {row.id === readingBinding && <small className="binding-label">阅读</small>}
             {row.id === webBinding && <small className="binding-label">浏览器</small>}
             {row.id === videoBinding && <small className="binding-label" title="此会话关联了当前视频">视频</small>}
             <Popup name={row.id} className="session-popup" label={<><Ellipsis size={16} /><span className="sr-only">会话菜单 {row.title}</span></>}
@@ -183,10 +184,10 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
     <div className="inspector-content">
       {scene && <section className="inspector-section">
         <h3>{scene.label}权限</h3>
-        {['read','write'].map(op => <label className="check-label" key={op}><input type="checkbox" checked={state.rights[scene.kind+'.'+op]}
-          onChange={e=>scene.permit(scene.kind+'.'+op,e.target.checked)}/>AI {op === 'read'?'读取':'写入'}{scene.label}</label>)}
-        <button className="inspector-row" onClick={scene.select}><MessageSquare size={16}/><span className="ellipsis">{scene.linked?.title || '未选择'}</span><small>选择会话</small></button>
-        <div className="button-line"><button className="button button--small" onClick={scene.chat}>打开{scene.label}对话</button>
+        {(scene.kind==='reader'?['read']:['read','write']).map(op => <label className="check-label" key={op}><input type="checkbox" checked={state.rights[scene.kind+'.'+op]}
+          onChange={e=>scene.permit(scene.kind+'.'+op,e.target.checked)}/>{scene.kind==='reader'?'AI 伴读 · 读取当前页和批注':`AI ${op === 'read'?'读取':'写入'}${scene.label}`}</label>)}
+        <button className="inspector-row" disabled={!scene.available} onClick={scene.select}><MessageSquare size={16}/><span className="ellipsis">{scene.linked?.title || '未选择'}</span><small>选择会话</small></button>
+        <div className="button-line"><button className="button button--small" disabled={!scene.available} onClick={scene.chat}>打开{scene.label}对话</button>
           {scene.linked && <button className="quiet-button" onClick={scene.detach}>解除挂载</button>}</div>
       </section>}
       {web && <section className="inspector-section">

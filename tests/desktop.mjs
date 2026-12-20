@@ -273,7 +273,7 @@ try {
   }, [pdf, annotated]);
   await get('阅读').click();
   await page.waitForFunction(() => document.querySelector('.title-crumb strong')?.textContent === '阅读');
-  await get('打开 PDF').click();
+  await get('打开文档').click();
   await page.getByLabel('PDF 第 1 页', { exact: true }).waitFor();
   await get('下一页').click();
   await page.getByLabel('PDF 第 2 页', { exact: true }).waitFor();
@@ -301,6 +301,10 @@ try {
   await page.getByRole('textbox', { name: '批注内容' }).fill('Export annotation');
   await get('插入文字').click();
   await show('Export annotation');
+  await page.locator('.reader-tools input[type=file]').setInputFiles(frame);
+  await get('放大对象').click();
+  await get('缩小对象').click();
+  await page.locator('.pdf-layer image').waitFor();
   await get('保存批注').click();
   await show('批注已保存。');
   await get('导出带批注的 PDF').click();
@@ -309,9 +313,20 @@ try {
   assert.deepEqual(await readFile(pdf), originalPdf);
   await page.screenshot({ path: path.join(evidence, 'reader.png') });
   await get('关闭文档').click();
-  await get('打开 PDF').click();
+  await get('打开文档').click();
   await get('下一页').click();
   await show('Export annotation');
+  await page.locator('.pdf-layer image').waitFor();
+  await get('打开阅读对话').click();
+  await page.getByRole('dialog', { name:'选择阅读会话' }).getByRole('button', {name:'界面和工具联调'}).click();
+  assert.equal(await page.locator('.binding-label').innerText(),'阅读');
+  await get('关闭阅读对话').click();
+  await get('关闭文档').click();
+  await show('阅读文档与图片');
+  assert.equal(await page.locator('.binding-label').count(),0);
+  await app.evaluate(({dialog},file) => { dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]}); },path.join(sandbox,'sample.txt'));
+  await get('打开文档').click();
+  await page.getByLabel('PDF 第 1 页',{exact:true}).waitFor();
   await get('关闭文档').click();
 
   await get('聊天').click();
