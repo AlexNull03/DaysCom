@@ -6,7 +6,7 @@ import {
 import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
-import { MediaTask, Services } from './services';
+import { MediaTask } from './services';
 import Memory from './memory';
 import { Exchange } from './exchange';
 import Composer from './composer';
@@ -78,6 +78,7 @@ export default function App() {
   const [right, setRight] = useState(null);
   const [wide, setWide] = useState(() => matchMedia('(min-width: 1120px) and (min-aspect-ratio: 1/1)').matches);
   const [modal, setModal] = useState(null);
+  const [settingsTarget, setSettingsTarget] = useState({ tab: 'providers' });
   const [notice, setNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [approvals, setApprovals] = useState([]);
@@ -289,6 +290,20 @@ export default function App() {
 
   useEffect(() => { if (area === 'reader') setReaderUsed(true); }, [area]);
 
+  function resetProfileView(next) {
+    clearChat();
+    applyState({ ...blank, ...next });
+    changeVideo(null);
+    setBook(null); setBrowserUsed(false);
+    setBindings({}); setSceneChat('');
+    setWeb(null); setWebBinding(''); setWebChat(false);
+    setApprovals([]);
+    setModal(null);
+    setArea('chat');
+    setSide(false);
+    setRight(null);
+  }
+
   async function switchUser(id) {
     if (id === state.profile) { setModal(null); return; }
     if (id !== state.profile && readerGuard.current && !await readerGuard.current()) return;
@@ -297,17 +312,7 @@ export default function App() {
     setSwitching(true);
     try {
       const next = await request('profile.activate', { id });
-      clearChat();
-      applyState(next);
-      changeVideo(null);
-      setBook(null); setBrowserUsed(false);
-      setBindings({}); setSceneChat('');
-      setWeb(null); setWebBinding(''); setWebChat(false);
-      setApprovals([]);
-      setModal(null);
-      setArea('chat');
-      setSide(false);
-      setRight(null);
+      resetProfileView(next);
       const last = next.conversations.find(item => item.id === next.last_conversation && !item.archived) ?? next.conversations.find(item => !item.archived);
       if (last) await choose(last.id, { save: false });
     } finally { setSwitching(false); }
@@ -316,6 +321,24 @@ export default function App() {
   async function createUser(name) {
     const profile = await request('profile.create', { name });
     await switchUser(profile.id);
+  }
+
+  async function renameUser(id, name) {
+    const next = await call('profile.rename', { id, name });
+    setState(old => ({ ...old, profiles: next.profiles }));
+  }
+
+  async function deleteUser(profile) {
+    if (!await window.desktop.confirm('删除本机用户', `删除「${profile.name}」？`,
+      '该用户在 DaysCom 内的会话、日程、日记、记忆、批注、浏览数据和凭据将被清理。此操作无法撤销。')) return;
+    const active = profile.id === state.profile;
+    if (active) setSwitching(true);
+    try {
+      const next = await call('profile.delete', { id: profile.id, confirmed: true });
+      if (active) { ++R.switchId; resetProfileView(next); setModal('users'); }
+      else setState(old => ({ ...old, profiles: next.profiles }));
+      if (next.cleanup_pending) setNotice('用户已删除，部分本地数据或系统凭据仍待清理。');
+    } finally { if (active) setSwitching(false); }
   }
 
   async function newConversation() {
@@ -329,7 +352,7 @@ export default function App() {
 
   async function submit(options, retryId = null, withVideo = false) {
     if (R.sending || !R.current) return;
-    if (!configured) { setModal('settings'); return; }
+    if (!configured) { showSettings(); return; }
     R.sending = true;
     setSending(true);
     setNotice('');
@@ -450,9 +473,17 @@ export default function App() {
     } finally { R.loading = false; }
   }
 
-  const showSettings = () => setModal('settings');
+  function openSettings(tab, purpose) {
+    setSettingsTarget({ tab: user ? tab : 'users', purpose });
+    setModal('settings');
+  }
+  const showSettings = () => openSettings('providers');
+  const showModelSettings = purpose => openSettings('models', typeof purpose === 'string' ? purpose : 'chat');
+  const showServices = () => openSettings('services');
   const showUsers = () => setModal('users');
   const showAudit = async () => { setAudit(await call('tool.audit')); setModal('audit'); };
+  const showExchange = () => { setExportId(current); setModal('exchange'); };
+  const profileActions = { switchUser, createUser, renameUser, deleteUser };
   const openArea = id => { if (id === 'browser') setBrowserUsed(true); setArea(id); setSide(false); if (!wide) setRight(false); };
   const jump = async route => {
     if (route.startsWith('chat/')) { await choose(route.slice(5)); return; }
@@ -473,12 +504,13 @@ export default function App() {
     { key: 'home', label: '工作台', group: '页面', run: () => openArea('home') },
     { key: 'users', label: '切换或创建本机用户', group: '设置', run: showUsers },
     ...(user ? [
-      { key: 'settings', label: '模型与服务配置', group: '设置', run: showSettings },
+      { key: 'settings', label: '供应商设置', group: '设置', run: showSettings },
+      { key: 'models', label: '模型与用途', group: '设置', run: showModelSettings },
       { key: 'create', label: '新建会话', group: '操作', run: newConversation },
       { key: 'workspace', label: '工作区与目录授权', group: '设置', run: () => setModal('workspace') },
       { key:'media',label:'文件、图片与语音',group:'操作',run:()=>setModal('media') },
-      { key:'services',label:'解析与搜索服务',group:'设置',run:()=>setModal('services') },
-      { key: 'exchange', label: '数据导入与导出',group:'操作',run:()=>{setExportId(current);setModal('exchange');} },
+      { key:'services',label:'解析与搜索服务',group:'设置',run:showServices },
+      { key: 'exchange', label: '数据导入与导出',group:'操作',run:showExchange },
       { key: 'audit', label: '工具记录', group: '操作', run: showAudit },
       ...state.conversations.map(c => ({ key: c.id, group: c.archived ? '归档' : '会话', label: c.title, run: () => choose(c.id) })),
     ] : []),
@@ -511,7 +543,12 @@ export default function App() {
       refresh={refreshPage} onError={display} search={() => setModal('search')} create={direct(newConversation)} compact={compact}
       title={area === 'chat' ? conversation?.title || 'Agent 会话' : activeArea?.[1] || '工作台'} disabled={switching || connection === 'loading'}
       left={compact ? side : !hiddenLeft} toggleLeft={() => compact ? setSide(!side) : setHiddenLeft(!hiddenLeft)}
-      right={rightShown} toggleRight={() => setRight(!rightShown)} />
+      right={rightShown} toggleRight={() => setRight(!rightShown)}
+      operations={user ? [
+        ['文件、图片与语音', () => setModal('media')],
+        ['工具记录', direct(showAudit)],
+        ['数据导入与导出', showExchange],
+      ] : []} />
     <div className={`workbench ${hiddenLeft && !compact ? 'hide-left' : ''} ${rightShown ? 'workbench--inspector' : ''}`}>
     {side && <button type="button" className="scrim" aria-label="关闭会话抽屉" onClick={() => setSide(false)} />}
     <Sidebar key={state.profile ?? 'empty'} state={state} area={area} setArea={openArea} current={current}
@@ -553,7 +590,7 @@ export default function App() {
                 select={direct(async (id, effort) => { await call('model.select', { id, ...(effort !== undefined ? { effort } : {}) }); await refresh(); })}
                 send={submit} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
                 activeRun={activeRun} sending={sending} active={Boolean(current)} configured={configured}
-                openSettings={showSettings} usage={usage} estimate={estimate} />}
+                openSettings={showSettings} openModels={showModelSettings} usage={usage} estimate={estimate} />}
           </div>}
         </>}
       {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
@@ -561,7 +598,7 @@ export default function App() {
       {connection === 'ready' && !switching && (readerUsed || area === 'reader') &&
         <Suspense fallback={area === 'reader' ? <p className="unavailable" role="status">正在打开阅读器…</p> : null}>
           <Reader key={`reader/${state.profile ?? 'empty'}`} shown={area === 'reader'}
-            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference}
+            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference} openServices={showServices}
             onResource={id=>{setBook(id);setBindings(old=>({...old,reader:null}));setSceneChat('');}} />
         </Suspense>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
@@ -588,8 +625,8 @@ export default function App() {
       </nav>
     </main>
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
-    <RightPanel media={()=>setModal('media')} services={()=>setModal('services')} auto={{scene:area,target:contexts[area],call}} exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
-      openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
+    <RightPanel auto={{scene:area,target:contexts[area],call}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
+      openSettings={showModelSettings} workspace={() => setModal('workspace')}
       scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
         detach:()=>{setBindings(old => ({...old,[area]:null}));setSceneChat('');},
@@ -606,12 +643,13 @@ export default function App() {
           setVideoChat(false);
         }) } : null} />
     {modal === 'search' && <Palette items={commands} close={() => setModal(null)} execute={direct(async item => { setModal(null); await item.run(); })} />}
-    {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} switchUser={switchUser} createUser={createUser}
+    {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} {...profileActions}
       close={() => setModal(null)} />}
-    {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
+    {modal === 'settings' && <Settings key={settingsTarget.tab + (settingsTarget.purpose || '')}
+      initial={settingsTarget.tab} focusPurpose={settingsTarget.purpose} profiles={profileActions}
+      state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
-    {modal === 'services' && <Services call={call} close={()=>setModal(null)}/>}
-    {modal === 'media' && <MediaTask state={state} close={()=>setModal(null)} configure={showSettings} insert={direct(async text=>{
+    {modal === 'media' && <MediaTask state={state} close={()=>setModal(null)} configure={showModelSettings} insert={direct(async text=>{
       if(!R.current) await newConversation();
       if(text.length+R.draft.length+1>20000) {setNotice('草稿超过 20000 字符，请先缩短。');return;}
       setLocalDraft([R.draft,text].filter(Boolean).join('\n'));setModal(null);setArea('chat');focusComposer();

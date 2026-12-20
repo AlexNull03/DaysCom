@@ -4,13 +4,13 @@ import { effortLabels } from './api';
 import { IconButton, Popup } from './controls';
 
 export default function Composer({ memory, draft, setDraft, input, state, model, select, send, stop, activeRun,
-  sending, active, configured, openSettings, usage, estimate }) {
+  sending, active, configured, openSettings, openModels, usage, estimate }) {
   const [open, setOpen] = useState(null);
   const [mode, setMode] = useState('ask');
   const [online, setOnline] = useState(false);
   const [maxTokens, setMaxTokens] = useState('');
   const [temperature, setTemperature] = useState('');
-  const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id);
+  const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id || m.id === state.purposes?.chat);
   const candidates = visibleModels.length ? visibleModels : state.models;
   const contextValue = `上下文 ${usage?.input ?? (estimate ? `≈${estimate}` : '—')}${model?.context_limit ? ` / ${model.context_limit}` : ''}`;
   const composeOptions = () => ({ mode, online,
@@ -38,14 +38,15 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
     <div className="composer-tools">
       <div className="tool-buttons">
         <button type="button" className="toolbar-button memory-button" onClick={memory}>记忆整理</button>
-        <Popup name="model" label={<><span>模型</span><span className="muted toolbar-value">· {model?.remote_id ?? '默认'}</span></>}
+        <Popup name="model" label={<><span>模型</span><span className="muted toolbar-value">· {model?.display_name || model?.remote_id || '默认'}</span></>}
           open={open} setOpen={setOpen} className="model-popup">
           <span className="popup-title">本次使用的模型</span>
           {candidates.map(item => <button key={item.id} type="button" title={item.remote_id}
             aria-pressed={model?.id === item.id} onClick={() => { select(item.id); setTemperature(''); setOpen(null); }}>
-            {item.favorite && <Star size={13} />}<span className="ellipsis">{item.remote_id}</span>
+            {item.favorite && <Star size={13} />}<span className="ellipsis">{item.display_name || item.remote_id}</span>
+            <small className="muted ellipsis">{state.providers.find(p => p.id === item.provider_id)?.name}</small>
           </button>)}
-          <button type="button" onClick={() => { setOpen(null); openSettings(); }}>配置模型与收藏</button>
+          <button type="button" onClick={() => { setOpen(null); openModels(); }}>配置模型与快捷候选</button>
         </Popup>
         <Popup name="effort" label={<><span>思考</span><span className="muted toolbar-value">· {effortLabels[model?.effort] ?? '默认'}</span></>}
           open={open} setOpen={setOpen} className="optional-popup">

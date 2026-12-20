@@ -104,7 +104,7 @@ class Exchange:
         if params.get('kind')=='settings':
             providers=[]
             for record in self.storage.rows('SELECT * FROM provider'):
-                models=self.storage.rows('SELECT remote_id,efforts,effort,favorite,context_limit,temperature_supported FROM model WHERE provider_id=?',record['id'])
+                models=self.storage.rows('SELECT remote_id,display_name,efforts,effort,favorite,context_limit,temperature_supported FROM model WHERE provider_id=?',record['id'])
                 ref=record.pop('credential_id')
                 record.pop('id')
                 token=MASK
@@ -201,8 +201,11 @@ class Exchange:
                             efforts=json.loads(model['efforts'])
                             if not isinstance(efforts,list) or not all(e in EFFORTS for e in efforts) or model['effort'] and model['effort'] not in efforts:
                                 raise ValueError()
-                            db.execute('INSERT INTO model VALUES(?,?,?,?,?,?,?,?,?)',(identifier(),key,validate_text(model['remote_id'],'模型',200),'导入',
-                                       bool(model['favorite']),json.dumps(efforts),model['effort'],model['context_limit'],bool(model['temperature_supported'])))
+                            db.execute("""INSERT INTO model(id,provider_id,remote_id,source,favorite,efforts,effort,
+                                       context_limit,temperature_supported,display_name) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                                       (identifier(),key,validate_text(model['remote_id'],'模型',200),'导入',
+                                        bool(model['favorite']),json.dumps(efforts),model['effort'],model['context_limit'],
+                                        bool(model['temperature_supported']),validate_text(model.get('display_name',''),'展示名',80,True)))
                 db.execute('INSERT INTO imported VALUES(?,?,?)',(digest,now(),data['kind']))
         except Exception:
             for ref in created_refs:

@@ -92,7 +92,7 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
   </div>;
 }
 
-export default function Reader({ shown, epoch, allowOpen, guard, reference, onResource }) {
+export default function Reader({ shown, epoch, allowOpen, guard, reference, onResource, openServices }) {
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     const refresh = event => { if (event.detail === 'reader') setRefreshKey(key => key + 1); };
@@ -308,6 +308,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
         {actions.map(([key, label, Icon]) => <button className="button button--small" aria-pressed={key === action}
           key={key} type="button" onClick={() => setAction(key)}>{Icon && <Icon size={14} />}{label}</button>)}
         <button className="button button--small" title="在 Windows 本机识别扫描页" disabled={!!busy || !!recognized} onClick={recognize}>识别本页文字</button>
+        <button className="quiet-button" type="button" onClick={openServices}>文档解析设置</button>
         <input type="file" hidden accept="image/png,image/jpeg,image/webp" ref={file} onChange={e=>{insertImage(e.target.files[0]);e.target.value='';}}/>
         <button className="button button--small" onClick={()=>file.current.click()}><ImagePlus size={14}/>插入图片</button>
         {action==='move' && selectedMark && <><button className="button button--small" onClick={()=>resize(1.15)}>放大对象</button>

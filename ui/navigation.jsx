@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUp, Minus, PanelLeft, PanelRight, RefreshCw, Search, Square, SquarePen, X, Copy } from 'lucide-react';
-import { IconButton, Modal } from './controls';
+import { ArrowLeft, ArrowRight, ArrowUp, Ellipsis, Minus, PanelLeft, PanelRight, RefreshCw, Search, Square, SquarePen, X, Copy } from 'lucide-react';
+import { IconButton, Modal, Popup } from './controls';
 import { areas } from './panels';
 
 export function useHistory(area, current, state, jump) {
@@ -62,10 +62,11 @@ export function Palette({ items, close, execute }) {
   </Modal>;
 }
 
-export function TitleBar({ left, toggleLeft, right, toggleRight, area, title, history, navigate, up, refresh, onError, search, create, compact, disabled }) {
+export function TitleBar({ left, toggleLeft, right, toggleRight, area, title, history, navigate, up, refresh, onError, search, create, compact, disabled, operations }) {
   const [maximized, setMaximized] = useState(false);
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [menu, setMenu] = useState(null);
   useEffect(() => {
     window.desktop.windowAction('state').then(setMaximized);
     return window.desktop.subscribe(e => { if (e.event === 'window') setMaximized(e.maximized); });
@@ -108,6 +109,10 @@ export function TitleBar({ left, toggleLeft, right, toggleRight, area, title, hi
     <div className="title-actions">
       <IconButton icon={SquarePen} label="创建新会话" onClick={create} disabled={disabled} />
       <IconButton icon={PanelRight} label={right ? '收起会话设置' : '会话设置'} aria-expanded={right} onClick={toggleRight} />
+      {operations.length > 0 && <Popup name="operations" open={menu} setOpen={setMenu} className="title-operations"
+        label={<><Ellipsis size={16} /><span className="sr-only">操作</span></>}>
+        {operations.map(([label, run]) => <button key={label} type="button" onClick={() => { setMenu(null); run(); }}>{label}</button>)}
+      </Popup>}
     </div>
     <div className="caption-buttons">
       <IconButton icon={Minus} label="最小化窗口" onClick={() => window.desktop.windowAction('minimize')} />

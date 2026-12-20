@@ -64,11 +64,14 @@ def vault_write(profile, provider, value):
 
 
 def vault_delete(credential):
-    if credential:
-        try:
+    if not credential:
+        return True
+    try:
+        if keyring.get_password(VAULT, credential) is not None:
             keyring.delete_password(VAULT, credential)
-        except keyring.errors.KeyringError:
-            pass
+    except keyring.errors.KeyringError:
+        return False
+    return True
 
 
 def normalize_api_key(value):

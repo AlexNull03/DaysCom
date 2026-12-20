@@ -1,10 +1,12 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from agents import FunctionTool
 
 from .errors import Failure, result
+from .providers import client_for, model_code, remote_error
 from .storage import identifier, now
 from .workspace import checked_execute, preview, workspace_root
 
@@ -300,13 +302,26 @@ class ToolExecution:
             raise Failure("INVALID_ARGUMENT", "搜索问题须为 1–500 个字符。")
         if not context.online:
             raise Failure("PERMISSION_DENIED", "本轮联网已关闭。")
-        if context.provider["base_url"] != "https://api.openai.com/v1" or context.provider["protocol"] != "responses":
-            raise Failure("CONFIG_REQUIRED", "当前供应商尚未启用经过核对的搜索入口。")
+        model, provider = self.service.resolve_purpose("search")
         await self.emit_approval(context, trace, "向模型服务提交联网搜索", {
-            "external": context.provider["base_url"], "query": query,
+            "external": provider["base_url"], "query": query,
         })
-        response = await context.client.responses.create(
-            model=context.model, input=query, tools=[{"type": "web_search"}], tool_choice="required",
+        if self.service.resolve_purpose("search") != (model, provider):
+            raise Failure("STALE_TARGET", "搜索模型或供应商已更换，请重新发起。")
+        try:
+            async with client_for(provider) as client:
+                return await provider_search(client, provider, model_code(provider["base_url"], model["remote_id"]), query)
+        except Failure:
+            raise
+        except Exception as error:
+            raise remote_error(error) from None
+
+
+async def provider_search(client, provider, model, query):
+    """Send only the approved query to the selected search model."""
+    if provider["protocol"] == "responses":
+        response = await client.responses.create(
+            model=model, input=query, tools=[{"type": "web_search"}], tool_choice="required",
             max_output_tokens=1500, store=False,
         )
         if not any(item.type == "web_search_call" and item.status == "completed" for item in response.output):
@@ -321,3 +336,31 @@ class ToolExecution:
                             if source not in sources:
                                 sources.append(source)
         return {"answer": response.output_text[:6000], "sources": sources[:12]}
+
+    openrouter = urlsplit(provider["base_url"]).hostname == "openrouter.ai"
+    if openrouter:
+        options = {"plugins": [{"id": "web", "max_results": 5}]}
+    else:
+        options = {"enable_search": True, "include_tool_usage": True,
+                   "search_options": {"search_strategy": "max", "forced_search": True}}
+    response = await client.chat.completions.create(
+        model=model, messages=[{"role": "user", "content": query}], max_tokens=1500, extra_body=options,
+    )
+    message = response.choices[0].message if response.choices else None
+    answer = message.content if message else None
+    if not isinstance(answer, str) or not answer.strip():
+        raise Failure("EMPTY_RESPONSE", "搜索模型没有返回正文。")
+    if openrouter:
+        annotations = message.model_dump().get("annotations") or []
+        sources = [item.get("url_citation", {}) for item in annotations if item.get("type") == "url_citation"]
+        sources = [{"title": item.get("title", ""), "url": item["url"]} for item in sources
+                   if isinstance(item.get("url"), str) and item["url"].startswith(("https://", "http://"))]
+        if not sources:
+            raise Failure("SEARCH_INCOMPLETE", "未收到网关提供的引用，无法核对检索结果。")
+        return {"answer": answer[:6000], "sources": sources[:12]}
+    usage = response.usage.model_dump() if response.usage else {}
+    count = ((usage.get("x_tools") or {}).get("search") or {}).get("count", 0)
+    if not isinstance(count, int) or count < 1:
+        raise Failure("SEARCH_INCOMPLETE", "服务未返回已执行搜索的计数。")
+    return {"answer": answer[:6000], "sources": [], "search_count": count,
+            "note": "该兼容接口没有提供结构化网页来源。"}

@@ -237,6 +237,15 @@ strong { font-weight: 600; }
 .dialog-body { padding: 15px; }
 .dialog-body > .muted { margin-block: 10px 2px; line-height: 1.45; }
 .settings-layout { display: grid; grid-template-columns: 157px minmax(0,1fr); gap: 15px; }
+.settings-nav { margin-bottom: 16px; flex-wrap: wrap; }
+.purpose-quick { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.purpose-quick summary { cursor: pointer; }
+.purpose-quick > div { display: grid; gap: 4px; max-height: 180px; overflow: auto; margin-top: 8px; }
+.settings-profile-row, .settings-profile-row form { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.settings-profile-row .list-choice, .settings-profile-row form { flex: 1; }
+.settings-profile-row form input { flex: 1; min-width: 0; }
+.title-operations .toolbar-button { padding-inline: 6px; }
+.title-operations .popup-panel { z-index: 90; }
 .provider-list { min-width: 0; padding-right: 8px; border-right: 1px solid var(--line); overflow: auto; }
 .list-choice {
   width: 100%; text-align: left; background: transparent; min-height: 39px; border: 1px solid transparent;

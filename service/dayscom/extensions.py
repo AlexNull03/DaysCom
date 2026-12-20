@@ -12,7 +12,7 @@ from .errors import Failure
 from .providers import client_for, model_code, validate_text, base_url, vault_delete, vault_read, vault_write, remote_error
 
 SERVICES = {'MinerU':'https://mineru.net/api/v4','Firecrawl':'https://api.firecrawl.dev/v2','Tavily':'https://api.tavily.com'}
-KINDS = {'image','file','video','speech','transcribe','search'}
+KINDS = {'image','file','video','audio','speech','transcribe','search'}
 FORMATS = {'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
            '.pdf':'application/pdf','.mp4':'video/mp4','.webm':'video/webm'}
 SCHEMA='''CREATE TABLE IF NOT EXISTS integration(name TEXT PRIMARY KEY, url TEXT, ref TEXT);
@@ -108,10 +108,9 @@ class Extensions:
 
     async def extensions_media(self, params):
         kind=params['kind']
-        if kind not in KINDS-{'search'} or kind not in self.capabilities(params['model']):
-            raise Failure('CAPABILITY_UNVERIFIED','请先在模型配置中确认该模型支持所需的原生输入或输出。')
-        model=self.storage.one('SELECT * FROM model WHERE id=?',params['model'])
-        provider=self.storage.one('SELECT * FROM provider WHERE id=?',model['provider_id'])
+        if kind not in KINDS-{'search'}:
+            raise ValueError()
+        model, provider = self.resolve_purpose(kind, params.get('model'))
         if params.get('endpoint')!=provider['base_url']:
             raise Failure('STALE_TARGET','供应商配置发生变化，请重新确认。')
         question=validate_text(params.get('question',''),'任务内容',3500,kind=='transcribe')
@@ -126,7 +125,8 @@ class Extensions:
             if kind=='transcribe':
                 if ext not in ('.wav','.mp3','.m4a','.ogg','.webm'):
                     raise Failure('FORMAT_UNSUPPORTED','请使用支持的音频文件。')
-            elif (kind=='file' and ext!='.pdf') or (kind in ('image','video') and not mime.startswith(kind+'/')):
+            elif ((kind=='file' and ext!='.pdf') or (kind=='audio' and ext not in ('.wav','.mp3'))
+                  or (kind in ('image','video') and not mime.startswith(kind+'/'))):
                 raise Failure('FORMAT_UNSUPPORTED','文件类型与任务不符。')
             payload=source.read_bytes()
         try:
@@ -153,10 +153,16 @@ class Extensions:
                         response=await Runner.run(agent,input=[{'role':'user','content':[{'type':'input_text','text':question},part]}],
                                                   max_turns=1,run_config=RunConfig(tracing_disabled=True))
                         answer=response.final_output
-                    elif provider['protocol']=='chat_completions' and kind in ('image','video'):
-                        key=kind+'_url'
+                    elif provider['protocol']=='chat_completions':
+                        if kind=='audio':
+                            part={'type':'input_audio','input_audio':{'data':base64.b64encode(payload).decode('ascii'),'format':ext[1:]}}
+                        elif kind=='file':
+                            part={'type':'file','file':{'filename':source.name,'file_data':url}}
+                        else:
+                            key=kind+'_url'
+                            part={'type':key,key:{'url':url}}
                         response=await client.chat.completions.create(model=remote,messages=[{'role':'system','content':instructions},
-                            {'role':'user','content':[{'type':'text','text':question},{'type':key,key:{'url':url}}]}],max_tokens=1600)
+                            {'role':'user','content':[{'type':'text','text':question},part]}],max_tokens=1600)
                         answer=response.choices[0].message.content
                     else:
                         raise Failure('PROTOCOL_UNSUPPORTED','视频输入需兼容 video_url 的 Chat Completions，PDF 输入需 Responses。')

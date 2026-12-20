@@ -39,7 +39,8 @@ const mock = createServer(async (req, res) => {
       return;
     }
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ object: 'list', data: [{ object: 'model', id: 'dayscom-test-model', created: 0, owned_by: 'fixture' }] }));
+    res.end(JSON.stringify({ object: 'list', data: ['dayscom-test-model', 'alternate-fixture', 'third-fixture'].map(id =>
+      ({ object: 'model', id, created: 0, owned_by: 'fixture' })) }));
     return;
   }
   if (req.url !== '/v1/chat/completions' || req.headers.authorization !== 'Bearer dayscom-test-fixture') {
@@ -107,7 +108,8 @@ const mock = createServer(async (req, res) => {
     res.on('close', () => clearTimeout(deadline));
     return;
   }
-  event({ content: prompt.includes('申请写入') ? '已处理工具返回。' : '已收到。这是桌面联调。' });
+  event({ content: prompt === '快捷模型请求' ? '已通过快捷模型回复。'
+    : prompt.includes('申请写入') ? '已处理工具返回。' : '已收到。这是桌面联调。' });
   setTimeout(() => { event({}, 'stop'); end(); }, 60);
 });
 
@@ -150,9 +152,34 @@ try {
   await start();
   await show('欢迎来到 DaysCom');
   await signIn();
-  await get('模型与服务配置').click();
+  await get('设置').click();
   await get('获取列表').click();
-  await show('服务返回 1 个模型。原有选择已保留。');
+  await show('服务返回 3 个模型。原有选择已保留。');
+  await get('重命名供应商').click();
+  await page.getByLabel('供应商名称').fill('本机联调服务');
+  await get('保存供应商').click();
+  await get('本机联调服务', false).waitFor();
+  for (const [code, name] of [['dayscom-test-model', '对话默认'], ['alternate-fixture', '快速模型'], ['third-fixture', '备用模型']]) {
+    await page.getByLabel('选择已有模型').selectOption({ label: `${code} · ${code === 'dayscom-test-model' ? '手工' : 'API'}` });
+    await page.getByLabel('模型展示名').fill(name);
+    await page.getByLabel('加入对话快捷候选').check();
+    await get('保存模型').click();
+    await page.waitForFunction(value => document.querySelector('select').ownerDocument.body.textContent.includes(value), '模型已保存。');
+  }
+  await get('添加供应商').click();
+  await page.getByLabel('供应商名称').fill('待删供应商');
+  await page.getByLabel('服务地址', { exact: true }).fill('https://example.com/v1');
+  await get('保存供应商').click();
+  await get('删除供应商').waitFor();
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
+  await get('删除供应商').click();
+  await get('待删供应商', false).waitFor();
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
+  await get('删除供应商').click();
+  await show('供应商已删除。');
+  await get('模型与用途').click();
+  await page.getByLabel('视频理解默认模型').selectOption({ label: '备用模型 · 本机联调服务 · API · 待确认能力' });
+  await show('已保存视频理解默认模型。');
   await get('关闭').click();
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
@@ -176,6 +203,15 @@ try {
   assert.equal(await page.getByRole('article').count(), 0);
   await typeSend('你好，DaysCom');
   await show('已收到。这是桌面联调。');
+  await get('模型 · 对话默认').click();
+  await get('快速模型 本机联调服务').click();
+  await get('模型 · 快速模型').waitFor();
+  await typeSend('快捷模型请求');
+  await show('已通过快捷模型回复。');
+  assert.ok(recorded.some(entry => entry.model === 'alternate-fixture' && JSON.stringify(entry.messages).includes('快捷模型请求')));
+  await get('模型 · 快速模型').click();
+  await get('对话默认 本机联调服务').click();
+  await get('模型 · 对话默认').waitFor();
   await typeSend('正在生成');
   await show('这段将保留');
   await get('停止回复').click();
@@ -438,12 +474,18 @@ try {
   await page.getByLabel('更正记忆').waitFor();
   assert.equal(await page.getByLabel('更正记忆').inputValue(),'喜欢散步');
   await get('关闭').click();
-  await get('解析与搜索服务').click();
+  await get('设置').click();
+  await get('解析与搜索').click();
   await show('MinerU · 待配置');
+  await show('OXR · 待确认');
+  await page.screenshot({path: path.join(evidence, 'settings-services.png')});
   await get('关闭').click();
+  await get('操作').click();
   await get('文件、图片与语音').click();
   await page.getByLabel('媒体任务').selectOption('video');
-  await show('请在模型设置中选择支持这项能力的模型，并核对接口类型。');
+  await page.getByRole('button',{name:'选择本地文件（最多 16 MiB）',exact:true}).waitFor();
+  await get('打开模型用途设置').click();
+  await page.getByLabel('视频理解默认模型').waitFor();
   await get('关闭').click();
   const exportPath = path.join(home,'selection.json');
   await app.evaluate(({dialog},file) => {
@@ -479,7 +521,7 @@ try {
   await get('关闭侧栏').waitFor();
   await get('关闭侧栏').click();
   await get('会话设置').click();
-  await show('工具权限');
+  await show('工作区权限');
   await get('关闭会话设置').click();
 
   await app.close();
@@ -489,6 +531,20 @@ try {
   await signIn();
   await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).inputValue(), '保留的草稿');
+  await get('桌面验收 切换用户', false).click();
+  await get('重命名用户 桌面验收').click();
+  await page.getByLabel('新的用户名称').fill('已改名的用户');
+  await get('保存名称').click();
+  await get('重命名用户 已改名的用户').waitFor();
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
+  await get('删除用户 已改名的用户').click();
+  await get('重命名用户 已改名的用户').waitFor();
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
+  await get('删除用户 已改名的用户').click();
+  await page.getByRole('dialog', { name: '本机用户' }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="删除用户 已改名的用户"]'));
+  await get('隔离用户', false).click();
+  await show('今天想聊点什么？');
   assert.deepEqual(problems, []);
   console.log('Electron + Python + Agents SDK: chat, permissions, layouts, video, PDF annotation and export.');
 } catch (error) {

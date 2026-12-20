@@ -75,26 +75,43 @@ export function Sidebar({ state, area, setArea, current, create, choose, menuAct
         <span className="account-text"><strong>{user?.name ?? '本机用户'}</strong><small>{user ? '切换用户' : '创建或选择用户'}</small></span>
         <ChevronsUpDown size={15} />
       </button>
-      <IconButton icon={Settings2} label="模型与服务配置" className="settings-button" onClick={openSettings} disabled={!user} />
+      <IconButton icon={Settings2} label="设置" className="settings-button" onClick={openSettings} />
     </div>
   </aside>;
 }
 
-export function Profiles({ profiles, current, switchUser, createUser, close }) {
+export function ProfileSettings({ profiles, current, switchUser, createUser, renameUser, deleteUser }) {
   const [name, setName] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(null);
   async function run(action) {
     setBusy(true); setProblem('');
     try { await action(); }
     catch (error) { setProblem(error.message); }
     finally { setBusy(false); }
   }
-  return <Modal title="本机用户" onClose={close}>
+  return <section aria-label="本机用户管理">
     {profiles.length > 0 && <div className="profile-list">
-      {profiles.map(profile => <button key={profile.id} type="button" className="list-choice" disabled={busy}
-        onClick={() => run(() => switchUser(profile.id))}><span className="avatar">{profile.name.slice(0, 1)}</span>
-        <span>{profile.name}</span>{current === profile.id && <small className="muted">当前用户</small>}</button>)}
+      {profiles.map(profile => <div className="settings-profile-row" key={profile.id}>
+        {editing?.id === profile.id ? <form onSubmit={e => {
+          e.preventDefault();
+          run(async () => { await renameUser(profile.id, editing.name); setEditing(null); });
+        }}>
+          <input aria-label="新的用户名称" autoFocus maxLength={40} value={editing.name}
+            onChange={event => setEditing({ ...editing, name: event.target.value })} />
+          <button className="button" disabled={busy || !editing.name.trim()}>保存名称</button>
+          <button type="button" className="quiet-button" onClick={() => setEditing(null)}>取消</button>
+        </form> : <>
+          <button type="button" className="list-choice" disabled={busy} onClick={() => run(() => switchUser(profile.id))}>
+            <span className="avatar">{profile.name.slice(0, 1)}</span><span>{profile.name}</span>
+            {current === profile.id && <small className="muted">当前用户</small>}
+          </button>
+          {current && <><IconButton icon={Pencil} label={`重命名用户 ${profile.name}`} onClick={() => setEditing(profile)} disabled={busy} />
+            <IconButton icon={Trash2} label={`删除用户 ${profile.name}`} className="danger-text"
+              onClick={() => run(() => deleteUser(profile))} disabled={busy} /></>}
+        </>}
+      </div>)}
     </div>}
     <form className="profile-form" onSubmit={e => { e.preventDefault(); if (name.trim()) run(() => createUser(name)); }}>
       <label>新用户名称<input value={name} maxLength={40} onChange={e => setName(e.target.value)} disabled={busy} /></label>
@@ -102,7 +119,11 @@ export function Profiles({ profiles, current, switchUser, createUser, close }) {
     </form>
     <p className="muted">每位用户有独立的会话、配置与凭据。</p>
     <ErrorNotice message={problem} />
-  </Modal>;
+  </section>;
+}
+
+export function Profiles({ close, ...props }) {
+  return <Modal title="本机用户" onClose={close}><ProfileSettings {...props} /></Modal>;
 }
 
 export function Workspace({ state, call, refresh, close }) {
@@ -179,9 +200,9 @@ export function Audit({ log, close }) {
   </Modal>;
 }
 
-export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange, auto, services, media }) {
-  return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
-    <div className="inspector-header"><h2>{video ? 'AI 陪看' : web ? '浏览器助手' : scene ? scene.label+'助手' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, video, web, scene, auto }) {
+  return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="当前场景">
+    <div className="inspector-header"><h2>当前场景</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
       {scene && <section className="inspector-section">
         <h3>{scene.label}权限</h3>
@@ -216,23 +237,17 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       {state.profile && <Automation key={state.profile+auto.scene} state={state} {...auto}/>}
       <section className="inspector-section">
         <h3><Box size={16} /> 模型</h3>
-        {model ? <><strong className="wrap">{model.remote_id}</strong>
+        {model ? <><strong className="wrap">{model.display_name || model.remote_id}</strong>
           <p>{provider?.name} · {provider?.has_key ? '已配置凭据' : '待配置凭据'}</p></> :
           <p>配置服务和模型后即可开始聊天。</p>}
         <button className="button button--small" type="button" onClick={openSettings} disabled={!state.profile}>模型与服务</button>
       </section>
       <section className="inspector-section">
-        <h3><ShieldCheck size={16} /> 工具权限</h3>
-        <p>读取或写入工作区需要本次确认。</p>
+        <h3><ShieldCheck size={16} /> 工作区权限</h3>
+        <p>选择允许访问的目录。读取和写入时仍会要求确认。</p>
         <button className="inspector-row" type="button" disabled={!state.profile} onClick={workspace}>
           <FolderOpen size={16} /><span>工作区</span><small>{state.workspace ? '已选择' : '未选择'}</small>
         </button>
-        <button className="inspector-row" type="button" disabled={!state.profile} onClick={audit}>
-          <ClipboardList size={16} /><span>工具记录</span>
-        </button>
-        <button className="inspector-row" onClick={media} disabled={!state.profile}><FileText size={16}/>文件、图片与语音</button>
-        <button className="inspector-row" onClick={services} disabled={!state.profile}><Compass size={16}/>解析与搜索服务</button>
-        <button className="inspector-row" type="button" onClick={exchange} disabled={!state.profile}><Download size={16}/><span>数据导入与导出</span></button>
       </section>
     </div>
   </aside>;

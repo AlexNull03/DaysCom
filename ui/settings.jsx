@@ -1,18 +1,111 @@
-import React, { useState } from 'react';
-import { ArrowDownToLine, ChevronsUpDown, KeyRound, Plus, ShieldCheck, Star } from 'lucide-react';
-import { mediaKinds } from './services';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ChevronsUpDown, KeyRound, Pencil, Plus, ShieldCheck, Star, Trash2 } from 'lucide-react';
+import { mediaKinds, Services } from './services';
 import { effortLabels } from './api';
-import { ErrorNotice, Modal } from './controls';
+import { ErrorNotice, IconButton, Modal } from './controls';
+import { ProfileSettings } from './panels';
+
+const tabs = { users: '本机用户', providers: '供应商', models: '模型与用途', services: '解析与搜索' };
+const purposeLabels = { chat: '主对话', search: '联网搜索', ...mediaKinds };
+const modelLabel = model => model.display_name || model.remote_id;
 
 const newProvider = { name: '', base_url: '', region: '', protocol: 'chat_completions' };
 const newModel = { remote_id: '', efforts: [], effort: '', context_limit: '', favorite: false, temperature_supported: false };
 
-export default function Settings({ state, call, refresh, close }) {
+export default function Settings({ state, call, refresh, close, initial, focusPurpose, profiles }) {
+  const [tab, setTab] = useState(initial);
+  return <Modal title="设置" onClose={close} wide>
+    <nav className="segments settings-nav" aria-label="设置分区">
+      {Object.entries(tabs).map(([key, label]) =>
+        <button key={key} type="button" aria-pressed={tab === key} disabled={!state.profile && key !== 'users'}
+          onClick={() => setTab(key)}>{label}</button>)}
+    </nav>
+    {tab === 'users' && <ProfileSettings profiles={state.profiles} current={state.profile} {...profiles} />}
+    {state.profile && tab === 'providers' && <Providers state={state} call={call} refresh={refresh} />}
+    {state.profile && tab === 'models' && <ModelPurposes state={state} call={call} refresh={refresh}
+      focusPurpose={focusPurpose} providers={() => setTab('providers')} />}
+    {state.profile && tab === 'services' && <Services call={call} />}
+  </Modal>;
+}
+
+function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
+  const [query, setQuery] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const catalog = state.models.filter(model =>
+    [modelLabel(model), model.remote_id, state.providers.find(p => p.id === model.provider_id)?.name]
+      .some(value => value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+  const label = model => `${modelLabel(model)} · ${state.providers.find(p => p.id === model.provider_id)?.name} · ${model.source}`;
+  async function quick(model, enabled) {
+    setProblem('');
+    setBusy(true);
+    try {
+      await call('model.quick', { id: model.id, enabled });
+      await refresh();
+    } catch (error) { setProblem(error.message); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => {
+    if (focusPurpose) document.getElementById(`purpose-${focusPurpose}`)?.focus();
+  }, [focusPurpose]);
+
+  async function assign(kind, id) {
+    const model = catalog.find(row => row.id === id);
+    setFeedback('');
+    setProblem('');
+    if (id && !model) return;
+    const declared = kind !== 'chat' && !!model && !model.capabilities?.includes(kind);
+    setBusy(true);
+    try {
+      if (declared && !await window.desktop.confirm('确认模型能力', `${modelLabel(model)} 支持${purposeLabels[kind]}？`,
+        'API 列表只提供模型标识。这次选择将记为用户声明。')) return;
+      await call('model.purpose', { kind, id, declared });
+      await refresh();
+      setFeedback(id ? `已保存${purposeLabels[kind]}默认模型。` : `已清除${purposeLabels[kind]}默认模型。`);
+    } catch (error) { setProblem(error.message); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="settings-fields">
+    <p className="muted">为不同任务选择默认模型。聊天输入框可以临时切换，对默认设置没有影响。</p>
+    <label>搜索模型目录<input value={query} onChange={e => setQuery(e.target.value)} placeholder="展示名、供应商或 API 标识" /></label>
+    {!state.models.length && <p className="muted">先到供应商获取列表或手工添加模型。</p>}
+    <details className="purpose-quick">
+      <summary>对话快捷候选（{state.models.filter(model => model.favorite).length}）</summary>
+      <div aria-label="快捷候选列表">
+        {catalog.map(model => <label className="check-label" key={model.id}>
+          <input type="checkbox" checked={model.favorite} disabled={busy} onChange={event => quick(model, event.target.checked)} />
+          {label(model)}
+        </label>)}
+        {!catalog.length && <p className="muted">没有符合条件的模型。</p>}
+      </div>
+    </details>
+    {Object.entries(purposeLabels).map(([kind, name]) => {
+      const id = state.purposes?.[kind] || '';
+      const saved = state.models.find(model => model.id === id);
+      const options = catalog.filter(model => kind === 'chat' || model.available_purposes?.includes(kind));
+      if (saved && !options.some(model => model.id === saved.id)) options.unshift(saved);
+      return <label key={kind}>{name}
+        <select id={`purpose-${kind}`} aria-label={`${name}默认模型`} value={id} disabled={busy || !options.length} onChange={event => assign(kind, event.target.value)}>
+          <option value="">未设置</option>
+          {options.map(model => <option key={model.id} value={model.id}>{label(model)}{kind !== 'chat' && (model.capabilities?.includes(kind) ? ' · 用户声明' : ' · 待确认能力')}</option>)}
+        </select>
+      </label>;
+    })}
+    <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>
+    {feedback && <p className="text-ok" role="status">{feedback}</p>}
+    <ErrorNotice message={problem} />
+  </div>;
+}
+
+function Providers({ state, call, refresh }) {
   const [provider, setProvider] = useState(state.providers[0] ?? newProvider);
   const [model, setModel] = useState(newModel);
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const nameField = useRef(null);
   const models = state.models.filter(item => item.provider_id === provider.id);
   const field = (name, value) => setProvider(previous => ({ ...previous, [name]: value }));
   const modelField = (name, value) => setModel(previous => ({ ...previous, [name]: value }));
@@ -46,13 +139,22 @@ export default function Settings({ state, call, refresh, close }) {
     if (!model.remote_id.trim()) throw new Error('请填写模型标识或从列表选择。');
     const saved = await call('model.save', { ...model, provider_id: provider.id,
       context_limit: model.context_limit ? Number(model.context_limit) : null });
-    if (pick) await call('model.select', { id: saved.id });
+    if (pick) await call('model.purpose', { kind: 'chat', id: saved.id });
     setModel(saved);
     await refresh();
-    setMessage(pick ? '模型已设为当前会话的默认选择。' : '模型已保存。');
+    setMessage(pick ? '模型已设为主对话默认。' : '模型已保存。');
   }
 
-  return <Modal title="模型与服务" onClose={close} wide>
+  async function deleteProvider() {
+    if (!await window.desktop.confirm('删除供应商', `删除「${provider.name}」？`,
+      '将移除该供应商的凭据及其模型、用途和主动计划。现有聊天记录会保留。')) return;
+    const value = await call('provider.delete', { id: provider.id, confirmed: true });
+    const latest = await refresh();
+    selectProvider(latest.providers[0] ?? newProvider);
+    setMessage(value.cleanup_pending ? '已删除供应商，系统凭据仍待清理。' : '供应商已删除。');
+  }
+
+  return (
     <div className="settings-layout">
       <nav className="provider-list" aria-label="已保存的供应商">
         <button className={!provider.id ? 'list-choice active' : 'list-choice'} onClick={() => selectProvider(newProvider)} disabled={busy}>
@@ -70,7 +172,7 @@ export default function Settings({ state, call, refresh, close }) {
           {state.templates.map((item, i) => <option key={item.name} value={i}>{item.name}</option>)}
         </select></label>}
         <div className="field-grid">
-          <label>供应商名称<input value={provider.name} maxLength={48} onChange={e => field('name', e.target.value)} disabled={busy} /></label>
+          <label>供应商名称<input ref={nameField} value={provider.name} maxLength={48} onChange={e => field('name', e.target.value)} disabled={busy} /></label>
           <label>协议<select value={provider.protocol} onChange={e => field('protocol', e.target.value)} disabled={busy}>
             <option value="responses">Responses</option><option value="chat_completions">Chat Completions</option>
           </select></label>
@@ -84,6 +186,10 @@ export default function Settings({ state, call, refresh, close }) {
         <div className="button-line">
           <button className="button" disabled={busy} onClick={() => work(() => saveProvider(false))}>保存供应商</button>
           <button className="button" disabled={busy} onClick={() => work(() => saveProvider(true))}><KeyRound size={15} />录入 API Key</button>
+          {provider.id && <>
+            <IconButton icon={Pencil} label="重命名供应商" disabled={busy} onClick={() => { nameField.current.focus(); nameField.current.select(); }} />
+            <IconButton icon={Trash2} label="删除供应商" className="danger-text" disabled={busy} onClick={() => work(deleteProvider)} />
+          </>}
         </div>
         {provider.id && <>
           <div className="section-divider"><h3>模型</h3>
@@ -96,10 +202,12 @@ export default function Settings({ state, call, refresh, close }) {
           <label>选择已有模型<select value={model.id ?? ''} disabled={busy} onChange={e =>
             setModel(models.find(item => item.id === e.target.value) ?? newModel)}>
             <option value="">手工添加</option>
-            {models.map(item => <option value={item.id} key={item.id}>{item.favorite ? '★ ' : ''}{item.remote_id} · {item.source}</option>)}
+            {models.map(item => <option value={item.id} key={item.id}>{item.favorite ? '★ ' : ''}{modelLabel(item)} · {item.source}</option>)}
           </select></label>
           <label>模型标识<input value={model.remote_id} maxLength={200} readOnly={Boolean(model.id)}
             onChange={e => modelField('remote_id', e.target.value)} disabled={busy} /></label>
+          <label>模型展示名<input value={model.display_name ?? ''} maxLength={80} placeholder="留空时显示 API 模型标识"
+            onChange={e => modelField('display_name', e.target.value)} disabled={busy} /></label>
           <div className="field-grid"><label>上下文上限<input type="number" min="1024" max="4000000" disabled={busy}
             placeholder="未知" value={model.context_limit ?? ''} onChange={e => modelField('context_limit', e.target.value)} /></label>
           <label>默认思考强度<select value={model.effort ?? ''} onChange={e => modelField('effort', e.target.value)} disabled={busy}>
@@ -116,7 +224,7 @@ export default function Settings({ state, call, refresh, close }) {
                 }))} />{label}</label>)}</div>
           </fieldset>
           <label className="check-label"><input type="checkbox" disabled={busy} checked={model.favorite}
-            onChange={e => modelField('favorite', e.target.checked)} /><Star size={14} />收藏此模型</label>
+            onChange={e => modelField('favorite', e.target.checked)} /><Star size={14} />加入对话快捷候选</label>
           <label className="check-label"><input type="checkbox" disabled={busy} checked={model.temperature_supported}
             onChange={e => modelField('temperature_supported', e.target.checked)} />已知此模型支持温度参数</label>
           <fieldset><legend>模型原生能力 · 用户声明</legend><div className="check-grid">
@@ -130,7 +238,7 @@ export default function Settings({ state, call, refresh, close }) {
           </div>
           <div className="button-line">
             <button className="button" disabled={busy} onClick={() => work(() => saveModel(false))}>保存模型</button>
-            <button className="button button--primary" disabled={busy} onClick={() => work(() => saveModel(true))}>保存并使用</button>
+            <button className="button button--primary" disabled={busy} onClick={() => work(() => saveModel(true))}>保存为主对话默认</button>
           </div>
         </>}
         {busy && <p className="muted" role="status">正在处理，请稍候。</p>}
@@ -138,5 +246,5 @@ export default function Settings({ state, call, refresh, close }) {
         <ErrorNotice message={problem} />
       </section>
     </div>
-  </Modal>;
+  );
 }

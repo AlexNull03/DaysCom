@@ -5,6 +5,7 @@ from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, OpenAIRespo
 from openai.types.shared import Reasoning
 
 from .errors import Failure, result
+from .configuration import Configuration, PURPOSES, transport_supports
 from .providers import (EFFORTS, PROTOCOLS, TEMPLATES, base_url, client_for, model_view, remote_error,
                         model_code, validate_text, vault_delete, vault_write)
 from .planner import Planner
@@ -33,12 +34,13 @@ METHODS = {name: name.replace(".", "_") for name in (
     "reader.revoke", "planner.permission", "calendar.query", "calendar.change", "calendar.due", "calendar.dismiss", "diary.query", "diary.change",
     *UNAUTHORIZED, "state", "conversation.new", "conversation.messages", "conversation.draft",
     "conversation.rename", "conversation.archive", "conversation.delete", "provider.save", "provider.models",
+    "profile.rename", "profile.delete", "provider.delete", "model.purpose", "model.quick",
     "model.save", "model.select", "chat.send", "chat.retry", "chat.stop", "tool.decide", "tool.audit",
     "workspace.action", "workspace.clear", "workspace.select", "video.revoke", "browser.complete",
 )}
 
 
-class Application(Planner, Exchange, Memory, Proactive, Extensions):
+class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuration):
     def __init__(self, home, broadcast, credential_dialog):
         self.storage = Storage(home)
         self.broadcast = broadcast
@@ -53,6 +55,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
         self.switching = False
         self.deleting = set()
         self.credential_pending = False
+        self.provider_requests = 0
         self.tools = ToolExecution(self)
 
     def emit(self, event, **payload):
@@ -70,11 +73,18 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
             if method not in UNAUTHORIZED:
                 if epoch != self.epoch or not self.storage.current:
                     raise Failure("STALE_PROFILE", "会话已切换，请重新选择用户。")
-            if self.credential_pending and method in ("provider.save", "profile.activate"):
+            if self.credential_pending and method in ("provider.save", "profile.activate", "profile.delete", "provider.delete"):
                 raise Failure("CREDENTIAL_PENDING", "请先完成或取消系统凭据窗口。")
-            value = getattr(self, name)(params)
-            if asyncio.iscoroutine(value):
-                value = await value
+            if self.provider_requests and method == "profile.delete" and params.get("id") == self.storage.current:
+                raise Failure("RUN_BUSY", "请等待模型刷新和媒体任务结束后再删除当前用户。", retryable=True)
+            tracks_request = method in ("provider.models", "extensions.media")
+            self.provider_requests += int(tracks_request)
+            try:
+                value = getattr(self, name)(params)
+                if asyncio.iscoroutine(value):
+                    value = await value
+            finally:
+                self.provider_requests -= int(tracks_request)
             return result(value)
         except Failure as error:
             return result(error=error)
@@ -125,12 +135,16 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
         flags = {}
         for flag in self.storage.rows('SELECT * FROM capability'):
             flags.setdefault(flag['model'],[]).append(flag['kind'])
+        by_id = {row["id"]: row for row in providers}
         for model in models:
             model['capabilities']=flags.get(model['id'],[])
+            model["available_purposes"] = [kind for kind in PURPOSES if transport_supports(kind, by_id[model["provider_id"]])]
+        purposes = {item["kind"]: item["model_id"] for item in self.storage.rows("SELECT * FROM model_purpose")}
+        purposes["chat"] = self.storage.pref("model")
         rights = {key:self.storage.pref(key) == 'on' for key in ('calendar.read','calendar.write','diary.read','diary.write','reader.read')}
-        return {**self.hello({}), 'rights':rights, "providers": providers, "models": models,
+        return {**self.hello({}), 'rights':rights, "providers": providers, "models": models, "purposes": purposes,
                 "conversations": self.storage.rows("SELECT id,title,archived,updated FROM conversation ORDER BY updated DESC LIMIT 2000"),
-                "last_conversation": self.storage.pref("last_conversation"), "selected_model": self.storage.pref("model"), "workspace": self.storage.pref("workspace"),
+                "last_conversation": self.storage.pref("last_conversation"), "selected_model": self.chat_model(), "workspace": self.storage.pref("workspace"),
                 "runs": [{"id": run_id, "conversation_id": conv_id} for run_id, (_, conv_id) in self.runs.items()]}
 
     def conversation(self, params):
@@ -251,6 +265,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
                 )
                 if changed:
                     db.execute("DELETE FROM capability WHERE model IN (SELECT id FROM model WHERE provider_id=?)",(prov_id,))
+                    db.execute("DELETE FROM model_purpose WHERE model_id IN (SELECT id FROM model WHERE provider_id=?)", (prov_id,))
                     db.execute("UPDATE model SET efforts='[]',effort=NULL,context_limit=NULL,temperature_supported=0 WHERE provider_id=?",
                                (prov_id,))
         except Exception:
@@ -289,6 +304,10 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
     def model_save(self, params):
         provider = self.storage.one("SELECT * FROM provider WHERE id=?", params["provider_id"])
         name = model_code(provider["base_url"], validate_text(params.get("remote_id"), "模型标识", 200).strip())
+        if params.get("id"):
+            previous = self.storage.one("SELECT remote_id FROM model WHERE id=? AND provider_id=?", params["id"], provider["id"])
+            name = previous["remote_id"]
+        display_name = validate_text(params.get("display_name", ""), "模型展示名", 80, allow_empty=True).strip()
         efforts = params.get("efforts", [])
         if not isinstance(efforts, list) or not all(effort in EFFORTS for effort in efforts):
             raise Failure("INVALID_ARGUMENT", "思考强度含未知选项。")
@@ -300,12 +319,13 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
             raise Failure("INVALID_ARGUMENT", "上下文上限须为 1024–4,000,000。")
         with self.storage.db as db:
             db.execute(
-                "INSERT INTO model VALUES(?,?,?,?,?,?,?,?,?) "
+                "INSERT INTO model(id,provider_id,remote_id,source,favorite,efforts,effort,context_limit,temperature_supported,display_name) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(provider_id,remote_id) DO UPDATE SET favorite=excluded.favorite,"
                 "efforts=excluded.efforts,effort=excluded.effort,context_limit=excluded.context_limit,"
-                "temperature_supported=excluded.temperature_supported",
+                "temperature_supported=excluded.temperature_supported,display_name=excluded.display_name",
                 (identifier(), provider["id"], name, "手工", int(bool(params.get("favorite"))),
-                 json.dumps(list(dict.fromkeys(efforts))), effort, context, int(bool(params.get("temperature_supported")))),
+                 json.dumps(list(dict.fromkeys(efforts))), effort, context, int(bool(params.get("temperature_supported"))), display_name),
             )
             saved = model_view(self.storage.one("SELECT * FROM model WHERE provider_id=? AND remote_id=?", provider["id"], name))
             if 'capabilities' in params:
@@ -314,6 +334,8 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
                     raise ValueError()
                 db.execute('DELETE FROM capability WHERE model=?',(saved['id'],))
                 db.executemany('INSERT INTO capability VALUES(?,?)',[(saved['id'],flag) for flag in capabilities])
+                db.execute("""DELETE FROM model_purpose WHERE model_id=? AND NOT EXISTS (
+                    SELECT 1 FROM capability WHERE model=model_purpose.model_id AND kind=model_purpose.kind)""", (saved["id"],))
             saved['capabilities']=self.capabilities(saved['id'])
         return saved
 
@@ -324,12 +346,12 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions):
             raise Failure("INVALID_ARGUMENT", "该模型没有此思考强度。")
         with self.storage.db as db:
             db.execute("UPDATE model SET effort=? WHERE id=?", (effort, model["id"]))
-            db.execute("INSERT INTO preference VALUES('model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            db.execute("INSERT INTO preference VALUES('chat_active_model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (model["id"],))
         return {"id": model["id"], "effort": effort}
 
     def options(self, params, conversation, body, retry=False):
-        model_id = params.get("model_id") or self.storage.pref("model")
+        model_id = params.get("model_id") or self.chat_model()
         if not model_id:
             raise Failure("CONFIG_REQUIRED", "请先添加供应商并选择模型。")
         model = model_view(self.storage.one("SELECT * FROM model WHERE id=?", model_id))

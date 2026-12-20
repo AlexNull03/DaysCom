@@ -65,7 +65,7 @@ class Proactive:
                 db.execute('DELETE FROM proactive WHERE kind=?',(kind,))
             return self.proactive_list({})
         conv=self.conversation(params)
-        model=self.storage.one('SELECT * FROM model WHERE id=?',self.storage.pref('model'))
+        model=self.storage.one('SELECT * FROM model WHERE id=?',self.storage.pref('model') or self.chat_model())
         provider=self.storage.one('SELECT * FROM provider WHERE id=?',model['provider_id'])
         if not provider['credential_id']:
             raise Failure('CONFIG_REQUIRED','请先完成当前模型的凭据配置。')

@@ -96,6 +96,10 @@ class Storage:
             from .proactive import SCHEMA as proactive_schema
             from .extensions import SCHEMA as extension_schema
             db.executescript(planner_schema + exchange_schema + memory_schema + proactive_schema + extension_schema)
+            if not any(row["name"] == "display_name" for row in db.execute("PRAGMA table_info(model)")):
+                db.execute("ALTER TABLE model ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            db.execute("""CREATE TABLE IF NOT EXISTS model_purpose(
+                kind TEXT PRIMARY KEY, model_id TEXT NOT NULL REFERENCES model ON DELETE CASCADE)""")
             db.execute("UPDATE run SET status='interrupted' WHERE status IN ('running','waiting_approval')")
             db.execute("UPDATE message SET status='interrupted' WHERE status='streaming'")
             db.commit()

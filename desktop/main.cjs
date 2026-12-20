@@ -15,6 +15,7 @@ let closeAllowed = false;
 let closeRequested = false;
 let profileEpoch = 0;
 let profileId = null;
+let removingProfile = false;
 let reader;
 let browser;
 const video = new VideoSource({
@@ -30,10 +31,10 @@ const methods = new Set([
   'extensions.list','extensions.save',
   'memory.sources', 'memory.commit', 'memory.list', 'memory.edit',
   'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
-  'hello', 'profile.list', 'profile.create', 'profile.activate', 'state',
+  'hello', 'profile.list', 'profile.create', 'profile.activate', 'profile.rename', 'profile.delete', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
-  'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models',
-  'model.save', 'model.select', 'chat.send', 'chat.stop', 'chat.retry',
+  'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models', 'provider.delete',
+  'model.save', 'model.select', 'model.purpose', 'model.quick', 'chat.send', 'chat.stop', 'chat.retry',
   'tool.decide', 'tool.audit', 'workspace.action', 'workspace.clear',
 ]);
 
@@ -136,6 +137,9 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('dayscom:request', async (event, method, params, epoch) => {
       verify(event);
       if (!methods.has(method)) throw new Error('未知桌面操作。');
+      if (removingProfile && (method === 'profile.activate' || method === 'profile.delete')) {
+        return { ok: false, error: { message: '正在清理当前用户，请稍候。' } };
+      }
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
       if (method === 'chat.send' || method === 'chat.retry') {
         const context = method === 'chat.send' && params.video ? video.snapshot(params.video, epoch) : null;
@@ -143,8 +147,19 @@ if (!app.requestSingleInstanceLock()) {
         const web = method === 'chat.send' && params.web && browser?.view ? browser.control.grant() : null;
         return bridge.send(method, { ...params, video: context, web, reading }, epoch);
       }
-      const result = await bridge.send(method, params, epoch);
-      if (method === 'profile.activate' && result.ok && result.data.epoch !== profileEpoch) {
+      const deletingActive = method === 'profile.delete' && params.id === profileId && epoch === profileEpoch && params.confirmed === true;
+      let result;
+      try {
+        if (deletingActive) {
+          removingProfile = true;
+          browser?.dispose();
+          browser = null;
+        }
+        result = await bridge.send(method, params, epoch);
+      } finally {
+        if (deletingActive) removingProfile = false;
+      }
+      if ((method === 'profile.activate' || method === 'profile.delete') && result.ok && result.data.epoch !== profileEpoch) {
         video.close();
         reader.close();
         profileEpoch = result.data.epoch;
@@ -152,12 +167,22 @@ if (!app.requestSingleInstanceLock()) {
         browser?.dispose();
         browser = null;
       }
+      if (method === 'profile.delete' && result.ok) {
+        const partition = session.fromPartition(`persist:dayscom-web-${result.data.deleted}`);
+        try {
+          await Promise.all([partition.clearStorageData(), partition.clearCache()]);
+          partition.flushStorageData();
+        } catch {
+          result.data.cleanup_pending = true;
+        }
+      }
       return result;
     });
 
     ipcMain.handle('dayscom:media-task', async (event, params, epoch) => {
       verify(event);
-      const formats = {image:['png','jpg','jpeg','webp'],video:['mp4','webm'],file:['pdf'],speech:['mp3'],transcribe:['mp3','wav','m4a','ogg','webm']};
+      const formats = {image:['png','jpg','jpeg','webp'],video:['mp4','webm'],file:['pdf'],speech:['mp3'],
+        audio:['mp3','wav'],transcribe:['mp3','wav','m4a','ogg','webm']};
       if (!profileEpoch || profileEpoch !== epoch || !Object.hasOwn(formats,params.kind)) return {ok:true,data:null};
       const output = params.kind === 'speech';
       const filters=[{name:'媒体文件',extensions:formats[params.kind]}];
@@ -173,7 +198,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle('dayscom:browser', async (event, method, args, epoch) => {
       verify(event);
-      if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '浏览会话已结束。' } };
+      if (removingProfile || !profileId || epoch !== profileEpoch) return { ok: false, error: { message: '浏览会话已结束。' } };
       try {
         if (!browser) {
           const { Browser } = require('./browser.cjs');
