@@ -92,6 +92,7 @@ export default function App() {
   const [web, setWeb] = useState(null);
   const [webBinding, setWebBinding] = useState('');
   const [webChat, setWebChat] = useState(false);
+  const [nativeOverlay,setNativeOverlay] = useState(false);
   const [browserUsed, setBrowserUsed] = useState(false);
   const [readerUsed, setReaderUsed] = useState(false);
   const [video, setVideo] = useState(null);
@@ -99,6 +100,11 @@ export default function App() {
   const [videoReading, setVideoReading] = useState(false);
   const [videoChat, setVideoChat] = useState(false);
   const player = useRef(null);
+  useEffect(() => {
+    const observer = new MutationObserver(() => setNativeOverlay(Boolean(document.querySelector('dialog[open],.popup-panel'))));
+    observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['open']});
+    return () => observer.disconnect();
+  }, []);
   const refs = useRef({ epoch: 0, current: null, revision: 0, draft: '', saved: '', switchId: 0,
     sending: false, follow: true, loading: false, persisted: Promise.resolve() });
   const scroller = useRef(null);
@@ -284,6 +290,7 @@ export default function App() {
   useEffect(() => { if (area === 'reader') setReaderUsed(true); }, [area]);
 
   async function switchUser(id) {
+    if (id === state.profile) { setModal(null); return; }
     if (id !== state.profile && readerGuard.current && !await readerGuard.current()) return;
     await persistDraft();
     ++R.switchId;
@@ -293,7 +300,7 @@ export default function App() {
       clearChat();
       applyState(next);
       changeVideo(null);
-      setBrowserUsed(false);
+      setBook(null); setBrowserUsed(false);
       setBindings({}); setSceneChat('');
       setWeb(null); setWebBinding(''); setWebChat(false);
       setApprovals([]);
@@ -564,7 +571,7 @@ export default function App() {
           close={() => setVideoChat(false)} main={() => setArea('chat')} />}
       {connection === 'ready' && user && !switching && (browserUsed || area === 'browser') &&
         <BrowserPane key={`web/${state.profile}`} epoch={state.epoch} shown={area === 'browser'}
-          onChange={updateWeb} overlay={Boolean(modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
+          onChange={updateWeb} overlay={Boolean(nativeOverlay || modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
       {localScene && sceneChat === area && linked?.id === current && <VideoChat scene={activeArea[1]} name={linked.title}
         rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
         submit={() => submit({mode:state.rights[area+'.write']?'execute':'ask',online:false,scene:area})}

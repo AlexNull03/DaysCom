@@ -119,7 +119,7 @@ export function TitleBar({ left, toggleLeft, right, toggleRight, area, title, hi
 }
 
 export function Home({ open, user, users, settings }) {
-  return <div className="dashboard"><h1>{user ? `${user.name} 的工作台` : '工作台'}</h1>
+  return <div className="dashboard"><h1>{user ? `${user.name}的工作台` : '工作台'}</h1>
     <div>{areas.map(([key, name, Icon]) => <button key={key} onClick={() => open(key)}><Icon size={22} />{name}</button>)}</div>
     <button className="button" onClick={user ? settings : users}>{user ? '模型与服务' : '选择本机用户'}</button>
   </div>;

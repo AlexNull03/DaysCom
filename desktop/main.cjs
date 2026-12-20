@@ -70,14 +70,14 @@ function connect() {
   const venv = process.platform === 'win32'
     ? path.join(root, '.dayscom-venv', 'Scripts', 'python.exe')
     : path.join(root, '.dayscom-venv', 'bin', 'python');
-  const python = process.env.DAYSCOM_PYTHON || (existsSync(venv) ? venv : 'python');
+  const python = app.isPackaged ? path.join(root,'runtime','python.exe') : process.env.DAYSCOM_PYTHON || (existsSync(venv) ? venv : 'python');
   const dataRoot = path.join(app.getPath('userData'), 'profiles-v1');
   reader = new Reader(dataRoot, python, path.join(root, 'service'));
-  const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+  const env = { ...process.env, PYTHONDONTWRITEBYTECODE:'1', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
   for (const key of Object.keys(env)) {
     if (/^(?:PYTHONPATH|PYTHONHOME|OPENAI_.*|.*_API_KEY)$/i.test(key)) delete env[key];
   }
-  bridge = new Bridge(python, ['-m', 'dayscom.rpc', path.join(app.getPath('userData'), 'profiles-v1')],
+  bridge = new Bridge(python, ['-B','-s','-X','utf8','-m', 'dayscom.rpc', path.join(app.getPath('userData'), 'profiles-v1')],
     { cwd: path.join(root, 'service'), env }, notify, () => notify({ event: 'disconnect' }));
   return bridge.send('hello');
 }

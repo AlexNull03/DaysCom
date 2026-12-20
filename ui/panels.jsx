@@ -181,7 +181,7 @@ export function Audit({ log, close }) {
 
 export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange, auto, services, media }) {
   return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
-    <div className="inspector-header"><h2>{video ? 'AI 陪看' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
+    <div className="inspector-header"><h2>{video ? 'AI 陪看' : web ? '浏览器助手' : scene ? scene.label+'助手' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
       {scene && <section className="inspector-section">
         <h3>{scene.label}权限</h3>
@@ -213,8 +213,8 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
           打开视频对话</button>
           {video.bound && <button className="quiet-button" type="button" onClick={video.detach}>解除挂载</button>}</div>
       </section>}
+      {state.profile && <Automation key={state.profile+auto.scene} state={state} {...auto}/>}
       <section className="inspector-section">
-        {state.profile && <Automation key={state.profile+auto.scene} state={state} {...auto}/>}
         <h3><Box size={16} /> 模型</h3>
         {model ? <><strong className="wrap">{model.remote_id}</strong>
           <p>{provider?.name} · {provider?.has_key ? '已配置凭据' : '待配置凭据'}</p></> :

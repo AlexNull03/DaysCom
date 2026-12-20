@@ -1,0 +1,87 @@
+﻿"""Build a new Windows development bundle from the runtime and a small resource allowlist."""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+IGNORE=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo','*.pdb','*.log','.env*','*.key','*.pfx','*.db','*.sqlite*',
+                              'dev_prompts','key','src.kimi','test-results','user-data','node_modules','.git','tests','test')
+
+
+def tree(source, dest, ignore=IGNORE):
+    shutil.copytree(source,dest,ignore=ignore)
+
+
+def build(folder):
+    if sys.platform!='win32' or sys.version_info[:2]!=(3,12) or Path(sys.prefix).resolve()!=(ROOT/'.dayscom-venv').resolve():
+        raise RuntimeError('请使用当前工程独立的 .dayscom-venv Python 3.12 解释器。')
+    if folder.exists():
+        raise FileExistsError('目标目录已经存在，请为本次构建使用新的名称。')
+    if not (ROOT/'dist/index.html').is_file():
+        raise FileNotFoundError('请先运行 npm run build')
+    for exe in ('ffmpeg','ffprobe'):
+        if (ROOT/'ffmpeg/bin'/f'{exe}.exe').stat().st_size<1000000:
+            raise ValueError('请先拉取 FFmpeg 大文件。')
+    runtime=Path(sys.base_prefix)
+    tree(ROOT/'node_modules/electron/dist',folder,shutil.ignore_patterns('default_app.asar'))
+    (folder/'electron.exe').rename(folder/'DaysCom.exe')
+    app=folder/'resources/app'
+    app.mkdir(parents=True)
+    meta=json.loads((ROOT/'package.json').read_text(encoding='utf-8-sig'))
+    (app/'package.json').write_text(json.dumps({'name':'DaysCom','version':meta['version'],'main':'desktop/main.cjs'}),encoding='utf8')
+    for name in ('desktop','dist','ffmpeg'):
+        tree(ROOT/name,app/name)
+    (app/'service').mkdir()
+    tree(ROOT/'service/dayscom',app/'service/dayscom')
+    shutil.copyfile(ROOT/'service/requirements.txt',app/'service/requirements.txt')
+    python=app/'runtime'
+    python.mkdir()
+    for name in ('python.exe','python3.dll','python312.dll','vcruntime140.dll','vcruntime140_1.dll','LICENSE.txt'):
+        shutil.copyfile(runtime/name,python/name)
+    tree(runtime/'DLLs',python/'DLLs')
+    tree(runtime/'tcl',python/'tcl')
+    tree(runtime/'Lib',python/'Lib',shutil.ignore_patterns('site-packages','idlelib','ensurepip','test','tests','__pycache__','*.pyc','*.pyo'))
+    tree(Path(sys.prefix)/'Lib/site-packages',python/'Lib/site-packages',
+         shutil.ignore_patterns('pip','pip-*.dist-info','__pycache__','*.pyc','*.pyo','*.pdb','*.log'))
+    # Isolate the bundled interpreter from global and per-user Python search paths.
+    (python/'python312._pth').write_text('Lib\nDLLs\nLib/site-packages\n../service\nimport site\n',encoding='ascii')
+    forbidden={'src.kimi','dev_prompts','key','.git','node_modules','test-results','profiles-v1'}
+    for file in folder.rglob('*'):
+        if file.is_symlink() or file.is_junction() or forbidden.intersection(file.relative_to(folder).parts):
+            raise RuntimeError('发现非发布资源。')
+    subprocess.run([str(python/'python.exe'),'-B','-s','-X','utf8','-c',
+                    'import sys,tkinter,agents,dayscom.rpc,keyring,win32api;assert sys.flags.no_user_site;print(type(keyring.get_keyring()).__name__)'],
+                   check=True,cwd=folder,env={key:value for key,value in os.environ.items() if not key.startswith('PYTHON')})
+
+
+def archive(folder):
+    output=folder.with_suffix('.zip')
+    with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as package:
+        for file in sorted(folder.rglob('*')):
+            if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':
+                package.write(file,file.relative_to(folder.parent))
+    with zipfile.ZipFile(output) as package:
+        if package.testzip():
+            raise RuntimeError('压缩包校验失败。')
+    with output.open('rb') as stream:
+        print(output,hashlib.file_digest(stream,'sha256').hexdigest())
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('name')
+    parser.add_argument('--archive',action='store_true')
+    args=parser.parse_args()
+    folder=(ROOT/'release'/args.name).resolve()
+    if folder.parent!=(ROOT/'release').resolve() or not args.name.replace('-','').isalnum():
+        raise ValueError('请使用唯一的字母数字构建名称。')
+    if args.archive:
+        archive(folder)
+    else:
+        build(folder)

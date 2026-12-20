@@ -523,3 +523,24 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .memory-row summary,.memory-row small { color:var(--muted); }
 .memory-row textarea { width:100%; resize:vertical; }
 .ocr-text { max-height:140px; overflow:auto; font-size:13px; line-height:1.6; color:var(--type-accent); }
+.inspector-section,.inspector-row { min-width:0; }
+.inspector-section { grid-template-columns:minmax(0,1fr); }
+.inspector-section > * { max-width:100%; }
+.inspector-row { text-align:left; }
+.window-title .icon-button[aria-expanded=true] { color:#eff2ff; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.spinning svg { animation:spin .6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .spinning svg { animation:none; } }
+@media(max-width:760px),(max-aspect-ratio:1/1) {
+  .inspector.inspector--open { overflow:auto; }
+  .reader-pane { overflow:auto; padding:8px; }
+  .pdf-scroll { min-height:200px; }
+  .browser-pane { overflow:auto; }
+  .web-surface { min-height:135px; }
+  .web-tools form { min-width:110px; }
+  .web-chat-dock { min-height:130px; }
+  .video-chat { max-height:calc(100% - 60px); }
+  .web-chat-dock .video-chat { max-height:100%; }
+  .dialog-body { padding:12px; }
+  .settings-fields .check-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

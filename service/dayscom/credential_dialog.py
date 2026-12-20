@@ -24,7 +24,7 @@ def prompt(destination):
 async def get_secret(destination):
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     child = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "dayscom.credential_dialog", destination,
+        sys.executable, "-B", "-s", "-X", "utf8", "-m", "dayscom.credential_dialog", destination,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         creationflags=flags,
     )

@@ -116,7 +116,11 @@ async function show(text) {
   await page.getByText(text, { exact: true }).first().waitFor({ state: 'visible', timeout: 15000 });
 }
 async function start() {
-  app = await electron.launch({ args: [root], cwd: root, env: { ...env, DAYSCOM_DATA_DIR: home } });
+  const packaged = process.env.DAYSCOM_TEST_EXE;
+  const runtimeEnv = { ...env, DAYSCOM_DATA_DIR: home };
+  if (packaged) { delete runtimeEnv.PYTHONPATH; delete runtimeEnv.DAYSCOM_PYTHON; }
+  app = await electron.launch({ args: packaged ? [] : [root], cwd: packaged ? path.dirname(packaged) : root,
+    ...(packaged ? { executablePath: packaged } : {}),env:runtimeEnv });
   page = await app.firstWindow();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => problems.push(error.message));
@@ -153,7 +157,7 @@ try {
   await get('前进').click();
   await show('播放本地视频');
   await get('上一级').click();
-  await show('桌面验收 的工作台');
+  await show('桌面验收的工作台');
   await get('刷新').click();
   await show('已刷新');
   await get('创建新会话').click();

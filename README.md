@@ -2,7 +2,17 @@
 
 一个让用户决定何时陪伴、看什么、能做什么的桌面智能体。希望它既能在聊天中记住前情，也能在读书、看视频、浏览网页和安排生活时理解眼前的内容；用户关掉授权后，它应当停下来。
 
-**2026-12-20 · 新版开发版。** 已提供聊天工作台、受控工作区、本地视频、PDF 阅读和批注导出。真实供应商联调、隔离命令执行、文件转换与原生内容理解仍待验收。
+**2026-12-20 · Windows 免安装开发版。** 可使用六个工作台页面、按消息迁移数据、管理来源记忆及主动计划。模型和外部服务需要用户配置。当前测试范围与待验收项见[执行计划](doc/执行计划与验收标准.md)。
+
+## 使用入口
+
+解压开发版 ZIP 后打开其中的 DaysCom.exe，首次启动创建本机用户。左侧切换功能，右侧提供当前场景权限、模型和数据交换。顶栏的 Ctrl K 可搜索页面、会话、配置及操作。两侧栏均可收起，窄屏从顶栏打开抽屉和设置面板。Alt 加左右箭头可在页面与会话间切换，Alt 加上箭头回到上一级，F5 刷新当前内容。
+
+- 阅读支持本地 PDF、图片与 UTF-8 文本。Office 转换需要 LibreOffice 的 soffice 在 PATH 中。扫描页识别依赖 Windows OCR 语言包和本机脚本执行策略。
+- 视频支持本地播放、保存画面与导出片段。可选用已声明原生能力的模型处理用户手动选择的媒体文件。
+- 浏览器使用独立 Chromium 视图。AI 读取和操作按页面分别开启，执行前可拒绝，控制条可暂停、结束或确认共同使用。
+- 日记可按日期浏览及恢复历史修订。日程提醒与主动计划仅在应用运行时检查。主动调用模型会产生供应商费用，请根据需要开启。
+- 本地服务支持生成待审代码并写入授权工作区。命令隔离执行、完整 Browser Use、真实供应商端到端能力、安装升级和跨机兼容性仍待验收。
 
 ## 从哪里开始
 
@@ -45,6 +55,20 @@ npm.cmd run test:desktop
 ```
 
 桌面测试启动独立的本机测试服务和临时用户库。布局与错误截图在本机 `test-results/desktop/`。应用无法连接后端时，先检查 `.dayscom-venv` 的 Python 和依赖，并重新运行构建。默认用户数据由 Electron 写入本机应用数据目录下的 `profiles-v1/`。
+
+## 构建免安装开发版
+
+使用专门为本仓库创建的全新 Python 虚拟环境，按上述步骤安装锁定依赖。运行界面构建后，以新目录名创建应用。下面命令使用 DaysCom-Preview02 举例。已有目录会阻止重复构建，请给新构建使用不同的名称。
+
+```powershell
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py DaysCom-Preview02
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-Preview02/DaysCom.exe).Path
+node tests/desktop.mjs
+node tests/layout.mjs
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py DaysCom-Preview02 --archive
+```
+
+打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。
 
 ## 历史、第三方文件与私有数据
 

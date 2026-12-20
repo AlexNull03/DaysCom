@@ -63,7 +63,7 @@ function exportPdf(python, cwd, args, layer, moduleName = 'dayscom.pdf_export') 
     for (const key of Object.keys(env)) {
       if (/^(?:PYTHONPATH|PYTHONHOME|OPENAI_.*|.*_API_KEY)$/i.test(key)) delete env[key];
     }
-    const child = spawn(python, ['-m', moduleName, ...args], {
+    const child = spawn(python, ['-B','-s','-X','utf8','-m', moduleName, ...args], {
       cwd, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env,
     });
     let timedOut = false;
