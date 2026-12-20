@@ -93,7 +93,8 @@ class Storage:
             from .planner import SCHEMA as planner_schema
             from .exchange import SCHEMA as exchange_schema
             from .memory import SCHEMA as memory_schema
-            db.executescript(planner_schema + exchange_schema + memory_schema)
+            from .proactive import SCHEMA as proactive_schema
+            db.executescript(planner_schema + exchange_schema + memory_schema + proactive_schema)
             db.execute("UPDATE run SET status='interrupted' WHERE status IN ('running','waiting_approval')")
             db.execute("UPDATE message SET status='interrupted' WHERE status='streaming'")
             db.commit()

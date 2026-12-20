@@ -244,6 +244,10 @@ export default function App() {
         return;
       }
       if (value.epoch !== R.epoch) return;
+      if (value.event === 'proactive.sent') {
+        refresh().catch(display);
+        if (value.conversation_id === R.current) reloadChat(R.current).catch(display);
+      }
       if (value.event === 'approval') {
         setApprovals(previous => [...previous, value]);
       } else if (value.event === 'approval.closed') {
@@ -473,6 +477,15 @@ export default function App() {
   const linked = state.conversations.find(c => c.id === bindings[area]);
   const localScene = user && ['calendar','diary','reader'].includes(area);
 
+  const contexts = { ...bindings, chat:current, video:videoBinding, browser:webBinding };
+  const contextKey = JSON.stringify(contexts);
+  useEffect(() => {
+    if (!user || switching || connection !== 'ready') return;
+    const tick = trigger => call('proactive.tick',{contexts:JSON.parse(contextKey),trigger},state.epoch).catch(display);
+    tick(area==='diary');
+    const timer=setInterval(()=>tick(false),30000);
+    return ()=>clearInterval(timer);
+  },[state.epoch,connection,contextKey,area,switching]);
   const approval = approvals[0];
   const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
   const usage = [...rows].reverse().find(row => row.usage)?.usage;
@@ -565,7 +578,7 @@ export default function App() {
       </nav>
     </main>
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
-    <RightPanel exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
+    <RightPanel auto={{scene:area,target:contexts[area],call}} exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
       openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
       scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),

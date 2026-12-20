@@ -1,3 +1,4 @@
+import { Automation } from './automation';
 import React, { useState } from 'react';
 import {
   Archive, ArrowLeft, BookOpen, CalendarDays, ChevronDown, ChevronsUpDown, CircleUserRound, ClipboardList,
@@ -178,7 +179,7 @@ export function Audit({ log, close }) {
   </Modal>;
 }
 
-export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange }) {
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange, auto }) {
   return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
     <div className="inspector-header"><h2>{video ? 'AI 陪看' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
@@ -204,7 +205,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" disabled={!video.asset} checked={video.reading}
           onChange={event => video.changeReading(event.target.checked)} />允许读取提问时的播放位置</label>
         <p>位置、文件名和时长可发送给本轮模型。画面与音轨保留在本机。</p>
-        <label className="check-label"><input type="checkbox" disabled checked={false} />AI 主动聊天</label>
+
         <button className="inspector-row" disabled={!video.asset} type="button" onClick={video.select}>
           <MessageSquare size={16} /><span className="ellipsis">{video.bound?.title || '未选择'}</span><small>选择会话</small>
         </button>
@@ -213,6 +214,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
           {video.bound && <button className="quiet-button" type="button" onClick={video.detach}>解除挂载</button>}</div>
       </section>}
       <section className="inspector-section">
+        {state.profile && <Automation key={state.profile+auto.scene} state={state} {...auto}/>}
         <h3><Box size={16} /> 模型</h3>
         {model ? <><strong className="wrap">{model.remote_id}</strong>
           <p>{provider?.name} · {provider?.has_key ? '已配置凭据' : '待配置凭据'}</p></> :

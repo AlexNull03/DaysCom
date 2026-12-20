@@ -10,6 +10,7 @@ from .providers import (EFFORTS, PROTOCOLS, TEMPLATES, base_url, client_for, mod
 from .planner import Planner
 from .exchange import Exchange
 from .memory import Memory
+from .proactive import Proactive
 from .storage import Storage, identifier, now
 from .tools import WRITES, ToolContext, ToolExecution, build_tools
 from .workspace import preview, workspace_root
@@ -24,6 +25,7 @@ INSTRUCTIONS = """你是 DaysCom，和用户平等交流。先判断对方在分
 
 UNAUTHORIZED = {"hello", "profile.list", "profile.create", "profile.activate"}
 METHODS = {name: name.replace(".", "_") for name in (
+    "proactive.list", "proactive.tick", "proactive.set",
     "memory.sources", "memory.commit", "memory.list", "memory.edit",
     "exchange.preview", "exchange.inspect", "exchange.import", "exchange.save",
     "reader.revoke", "planner.permission", "calendar.query", "calendar.change", "calendar.due", "calendar.dismiss", "diary.query", "diary.change",
@@ -34,12 +36,14 @@ METHODS = {name: name.replace(".", "_") for name in (
 )}
 
 
-class Application(Planner, Exchange, Memory):
+class Application(Planner, Exchange, Memory, Proactive):
     def __init__(self, home, broadcast, credential_dialog):
         self.storage = Storage(home)
         self.broadcast = broadcast
         self.credential_dialog = credential_dialog
         self.runs = {}
+        self.background = None
+        self.active_contexts = {}
         self.video_contexts = {}
         self.reading_contexts = {}
         self.browser_requests = {}
@@ -105,6 +109,9 @@ class Application(Planner, Exchange, Memory):
         return self.state({})
 
     async def stop_all(self):
+        if self.background is not None and self.background is not asyncio.current_task():
+            self.background.cancel()
+            await asyncio.gather(self.background,return_exceptions=True)
         for task, _ in list(self.runs.values()):
             task.cancel()
         await asyncio.gather(*(task for task, _ in self.runs.values()), return_exceptions=True)

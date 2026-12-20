@@ -397,6 +397,10 @@ try {
   await show('城市散步');
   await page.screenshot({path:path.join(evidence,'diary.png')});
   await get('聊天').click();
+  await get('AI 主动聊天',false).click();
+  await get('启用计划').click();
+  await get('AI 主动聊天 已开启').click();
+  await get('关闭计划').click();
   await get('记忆整理').click();
   await page.locator('.memory-row input').first().check();
   await get('确认整理本批（1 条）').click();
