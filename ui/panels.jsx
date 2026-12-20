@@ -177,10 +177,18 @@ export function Audit({ log, close }) {
   </Modal>;
 }
 
-export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web }) {
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene }) {
   return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
     <div className="inspector-header"><h2>{video ? 'AI 陪看' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
+      {scene && <section className="inspector-section">
+        <h3>{scene.label}权限</h3>
+        {['read','write'].map(op => <label className="check-label" key={op}><input type="checkbox" checked={state.rights[scene.kind+'.'+op]}
+          onChange={e=>scene.permit(scene.kind+'.'+op,e.target.checked)}/>AI {op === 'read'?'读取':'写入'}{scene.label}</label>)}
+        <button className="inspector-row" onClick={scene.select}><MessageSquare size={16}/><span className="ellipsis">{scene.linked?.title || '未选择'}</span><small>选择会话</small></button>
+        <div className="button-line"><button className="button button--small" onClick={scene.chat}>打开{scene.label}对话</button>
+          {scene.linked && <button className="quiet-button" onClick={scene.detach}>解除挂载</button>}</div>
+      </section>}
       {web && <section className="inspector-section">
         <h3>网页权限</h3>
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>

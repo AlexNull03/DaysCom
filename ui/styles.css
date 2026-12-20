@@ -464,3 +464,52 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .web-chat-dock { position:relative; height:min(31%,230px); margin:0 12px 8px; }
 .web-chat-dock .video-chat { inset:0!important; width:100%; height:100%; }
 .web-chat-dock:has(.video-chat--small) { height:90px; }
+.planner { flex:1; min-height:0; min-width:0; overflow:auto; padding:clamp(14px,3vw,42px); width:min(1050px,100%); margin:0 auto; }
+.planner-heading,.date-toolbar,.date-actions,.segments,.weekday-picker,.event-row,.date-group h3,.journal-entry header,.reminder { display:flex; align-items:center; gap:8px; }
+.planner-heading,.date-toolbar,.date-group h3 { justify-content:space-between; flex-wrap:wrap; }
+.planner-heading { margin-bottom:24px; }
+.planner-heading h1 { font-size:25px; letter-spacing:.04em; }
+.date-toolbar { margin-bottom:16px; }
+.date-toolbar h2 { font-size:18px; font-weight:550; }
+.date-actions { min-width:0; flex-wrap:wrap; }
+.date-actions input:not([type=date]) { flex:1; }
+.segments { background:var(--side); padding:3px; border:1px solid var(--line); border-radius:9px; gap:2px; }
+.segments button,.diary-week button,.journal-entry footer button { border:none; background:transparent; color:var(--muted); padding:7px 14px; }
+.segments [aria-pressed=true],.weekday-picker [aria-pressed=true],.diary-week [aria-pressed=true] { background:var(--selected); color:var(--type-accent); }
+.month-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:1px; border-radius:10px; overflow:hidden; background:#2a3043; border:1px solid #2a3043; }
+.month-grid > span { background:#202639; text-align:center; padding:8px; font-size:12px; color:var(--muted); }
+.month-grid button { display:flex; flex-direction:column; gap:3px; text-align:left; height:clamp(62px,8.5vh,105px); background:#171b27; border-radius:0; border:0; padding:6px; overflow:hidden; }
+.month-grid button.outside { color:var(--subtle); background:#121621; }
+.month-grid button:hover,.diary-week button:hover { background:#252d44; }
+.month-grid button.picked { background:#283352; box-shadow:inset 0 0 0 1px #809bff; }
+.month-grid b { font-size:13px; font-weight:500; text-align:center; border-radius:12px; min-width:22px; line-height:22px; }
+.month-grid .today b { background:var(--accent); color:#111726; }
+.month-grid small { max-width:100%; padding:1px 4px; background:#254247; color:#9ce1cf; border-radius:4px; }
+.date-group { margin-top:18px; }
+.date-group h3 { font-size:14px; color:var(--muted); border-bottom:1px solid var(--line); margin-bottom:5px; }
+.event-row { padding:7px; border-radius:9px; }
+.event-row:hover { background:var(--surface); }
+.event-check { padding:0; width:20px; height:20px; flex:none; border-radius:50%; border:1px solid #8ba0dc; color:var(--accent); background:transparent; }
+.event-title { border:none; background:transparent; flex:1; display:grid; text-align:left; padding:4px; gap:6px; overflow-wrap:anywhere; }
+.event-title small,.journal-entry time,.date-group p { color:var(--muted); font-size:13px; }
+.done .event-title strong { text-decoration:line-through; color:var(--muted); }
+.entry-form { display:grid; gap:14px; }
+.entry-form .button-line { justify-content:flex-end; }
+.entry-form textarea { resize:vertical; line-height:1.7; }
+.diary { max-width:820px; }
+.diary-week { display:grid; grid-template-columns:repeat(7,1fr); gap:6px; margin:20px 0; }
+.diary-week button { padding:10px 3px; display:grid; justify-items:center; gap:6px; background:#191e2b; }
+.diary-week i { width:5px; height:5px; border-radius:50%; }
+.diary-week i.has-entry { background:#75d7bd; }
+.journal-empty { margin:15vh auto; display:grid; gap:16px; text-align:center; justify-items:center; color:var(--muted); }
+.journal-entry { padding:18px 0; border-bottom:1px solid var(--line); }
+.journal-entry header { font-size:13px; color:var(--muted); }
+.journal-entry time { flex:1; }
+.journal-entry footer button { padding:5px 10px; background:#222c42; margin-right:6px; color:var(--accent); }
+.prose { line-height:1.85; overflow-wrap:anywhere; font-size:1.05rem; }
+.prose p,.prose h1,.prose h2,.prose h3 { margin: .7em 0; }
+.prose blockquote { margin-left:0; padding-left:15px; border-left:3px solid var(--accent); }
+.prose pre { background:#111726; padding:12px; border-radius:8px; }
+.reminder { padding:10px 18px; flex-wrap:wrap; background:#263451; }
+.reminder strong { flex:1; }
+@media(max-width:600px) { .entry-form .field-grid { grid-template-columns:1fr; } .month-grid button { padding:3px; } .month-grid small { font-size:10px; } }

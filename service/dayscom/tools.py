@@ -22,6 +22,7 @@ class ToolContext:
     role: str = "主智能体"
     allow_files: bool = True
     web: dict | None = None
+    scene: str | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,15 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition("planner_query", "在已挂载的日历或日记界面查询。需要相应读取授权和用户确认，按日期查询。最多返回 20 项。", "planner_query", {
+        "kind":{"type":"string","enum":["calendar","diary"]},
+        "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
+        "zone":{"type":"string","description":"如 Asia/Shanghai 的 IANA 时区"},
+    }),
+    Definition("planner_change", "经用户确认创建、编辑、删除日程或仅 AI 署名的日记。需执行模式和场景写权限。更新删除需原 id、revision。", "planner_change", {
+        "kind":{"type":"string","enum":["calendar","diary"]},
+        "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
+    }),
     Definition("browser_action", "在已挂载的网页观察可见内容或按用户意图操作。需用户逐次确认。先 observe 获取目标。禁止操作登录与敏感信息。未授权返回 PERMISSION_DENIED。", "browser", {
         "action": {"type":"string", "enum":["observe", "click", "scroll", "input", "select"], "description":"观察、点击、滚动、填写非敏感文本或选择"},
         "target": {"type":"string", "description":"观察结果中的控件编号和名称，观察或滚动时填空字符串"},
@@ -140,7 +150,9 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation == "browser":
+            if definition.operation in ('planner_query','planner_change'):
+                data = await self.planner(context, definition.operation, args, trace)
+            elif definition.operation == "browser":
                 data = await self.browser(context, args, trace)
             elif definition.operation == "video_position":
                 video = self.service.video_contexts.get(context.run_id)
@@ -195,6 +207,38 @@ class ToolExecution:
             # An already dispatched local write finishes before the profile can switch.
             await asyncio.gather(job, return_exceptions=True)
             raise
+
+    async def planner(self, context, operation, args, trace):
+        from datetime import date, timedelta
+        kind = args['kind']
+        writing = operation == 'planner_change'
+        key = kind + ('.write' if writing else '.read')
+        def check():
+            if (context.epoch != self.service.epoch or context.scene != kind or kind not in ('calendar','diary')
+                    or writing and context.mode != 'execute' or self.service.storage.pref(key) != 'on'):
+                raise Failure('PERMISSION_DENIED','请在对应界面授权本次读取或写入。')
+        check()
+        label = '日记' if kind == 'diary' else '日程'
+        if writing:
+            payload = json.loads(args['payload'])
+            if not isinstance(payload,dict) or len(args['payload']) > 15000:
+                raise Failure('INVALID_ARGUMENT','写入参数无效。')
+            if payload.get('id') and kind == 'calendar' and not payload.get('scope'):
+                raise Failure('INVALID_ARGUMENT','更新日程时须指定范围。')
+            action = '删除' if payload.get('delete') else '修改' if payload.get('id') else '新建'
+            await self.emit_approval(context,trace,action+label,{'query':json.dumps(payload,ensure_ascii=False,indent=2)})
+            check()
+            if kind == 'diary':
+                return self.service.diary_change(payload,actor='ai')
+            return self.service.calendar_change(payload)
+        day = date.fromisoformat(args['day'])
+        await self.emit_approval(context,trace,'读取并发送'+label,{'query':str(day),'external':context.provider['base_url']})
+        check()
+        if kind == 'diary':
+            rows = self.service.diary_query({'day':str(day)})['entries']
+        else:
+            rows = self.service.calendar_query({'from':str(day),'to':str(day+timedelta(days=1)),'zone':args['zone']})
+        return {'entries':rows[:20],'truncated':len(rows)>20}
 
     async def browser(self, context, args, trace):
         grant = context.web

@@ -7,6 +7,7 @@ from openai.types.shared import Reasoning
 from .errors import Failure, result
 from .providers import (EFFORTS, PROTOCOLS, TEMPLATES, base_url, client_for, model_view, remote_error,
                         validate_text, vault_delete, vault_write)
+from .planner import Planner
 from .storage import Storage, identifier, now
 from .tools import WRITES, ToolContext, ToolExecution, build_tools
 from .workspace import preview, workspace_root
@@ -21,6 +22,7 @@ INSTRUCTIONS = """你是 DaysCom，和用户平等交流。先判断对方在分
 
 UNAUTHORIZED = {"hello", "profile.list", "profile.create", "profile.activate"}
 METHODS = {name: name.replace(".", "_") for name in (
+    "planner.permission", "calendar.query", "calendar.change", "calendar.due", "calendar.dismiss", "diary.query", "diary.change",
     *UNAUTHORIZED, "state", "conversation.new", "conversation.messages", "conversation.draft",
     "conversation.rename", "conversation.archive", "conversation.delete", "provider.save", "provider.models",
     "model.save", "model.select", "chat.send", "chat.retry", "chat.stop", "tool.decide", "tool.audit",
@@ -28,7 +30,7 @@ METHODS = {name: name.replace(".", "_") for name in (
 )}
 
 
-class Application:
+class Application(Planner):
     def __init__(self, home, broadcast, credential_dialog):
         self.storage = Storage(home)
         self.broadcast = broadcast
@@ -106,7 +108,8 @@ class Application:
         providers = self.storage.rows("SELECT id,name,protocol,base_url,region,"
                                       "credential_id IS NOT NULL AS has_key FROM provider ORDER BY name")
         models = [model_view(row) for row in self.storage.rows("SELECT * FROM model ORDER BY favorite DESC, remote_id LIMIT 1000")]
-        return {**self.hello({}), "providers": providers, "models": models,
+        rights = {key:self.storage.pref(key) == 'on' for key in ('calendar.read','calendar.write','diary.read','diary.write')}
+        return {**self.hello({}), 'rights':rights, "providers": providers, "models": models,
                 "conversations": self.storage.rows("SELECT id,title,archived,updated FROM conversation ORDER BY updated DESC LIMIT 2000"),
                 "selected_model": self.storage.pref("model"), "workspace": self.storage.pref("workspace"),
                 "runs": [{"id": run_id, "conversation_id": conv_id} for run_id, (_, conv_id) in self.runs.items()]}
@@ -332,7 +335,7 @@ class Application:
                 raise Failure("INVALID_ARGUMENT", "无法读取本次视频播放位置。")
             video = {key: video[key] for key in ("id", "name", "time_ms", "duration_ms", "captured_at")}
         return provider, model, {"mode": mode, "online": params.get("online") is True,
-                                 "effort": effort, "temperature": temp, "max_tokens": max_tokens or 4096, "video": video, "web": params.get("web")}
+                                 "effort": effort, "temperature": temp, "max_tokens": max_tokens or 4096, "video": video, "web": params.get("web"), "scene": params.get("scene")}
 
     def chat_send(self, params):
         conv = self.conversation(params)
@@ -398,7 +401,7 @@ class Application:
                 agent = Agent(name="DaysCom", instructions=instructions, model=adapter(model["remote_id"], client),
                               model_settings=settings, tools=build_tools())
                 context = ToolContext(self, run_id, options["mode"], options["online"], provider, client, model["remote_id"],
-                                      self.epoch, web=options["web"])
+                                      self.epoch, web=options["web"], scene=options["scene"])
                 run = Runner.run_streamed(agent, input=messages, context=context, max_turns=8,
                                           run_config=RunConfig(tracing_disabled=True))
                 try:
@@ -457,7 +460,7 @@ class Application:
         if len(self.runs) >= 4 or any(c == conv["id"] for _, c in self.runs.values()):
             raise Failure("RUN_BUSY", "请先结束当前回复。", retryable=True)
         any_side_effect = self.storage.rows("SELECT tool FROM audit WHERE run_id=?", run["id"])
-        if any(row["tool"].removeprefix("workspace_") in WRITES for row in any_side_effect) or (
+        if any(row["tool"].removeprefix("workspace_") in WRITES or row["tool"] in ("browser_action", "planner_change") for row in any_side_effect) or (
                 run["status"] == "interrupted" and json.loads(run["config"])["mode"] == "execute"):
             raise Failure("RESULT_UNKNOWN", "该轮可能已有文件操作。请先查看工具记录，再发送新请求。")
         body = self.storage.one("SELECT body FROM message WHERE id=?", run["question_id"])["body"]

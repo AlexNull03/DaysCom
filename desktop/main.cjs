@@ -26,6 +26,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'dayscom-media', privileges: { s
 if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.env.DAYSCOM_DATA_DIR));
 
 const methods = new Set([
+  'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models',

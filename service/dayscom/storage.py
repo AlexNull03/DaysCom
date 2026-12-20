@@ -90,6 +90,8 @@ class Storage:
             if not version:
                 db.executescript(SCHEMA)
                 db.execute("PRAGMA user_version=1")
+            from .planner import SCHEMA as planner_schema
+            db.executescript(planner_schema)
             db.execute("UPDATE run SET status='interrupted' WHERE status IN ('running','waiting_approval')")
             db.execute("UPDATE message SET status='interrupted' WHERE status='streaming'")
             db.commit()
