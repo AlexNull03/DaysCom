@@ -33,6 +33,11 @@ const mock = createServer(async (req, res) => {
     return;
   }
   if (req.url === '/v1/models') {
+    if (req.headers.authorization !== 'Bearer dayscom-test-fixture') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'fixture authorization failed' } }));
+      return;
+    }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ object: 'list', data: [{ object: 'model', id: 'dayscom-test-model', created: 0, owned_by: 'fixture' }] }));
     return;
@@ -145,6 +150,10 @@ try {
   await start();
   await show('欢迎来到 DaysCom');
   await signIn();
+  await get('模型与服务配置').click();
+  await get('获取列表').click();
+  await show('服务返回 1 个模型。原有选择已保留。');
+  await get('关闭').click();
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
   await get('展开左侧栏').click();

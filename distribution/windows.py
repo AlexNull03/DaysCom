@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,7 +62,7 @@ def build(folder):
 
 
 def archive(folder):
-    output=folder.with_suffix('.zip')
+    output=folder.with_name(folder.name+'.zip')
     with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as package:
         for file in sorted(folder.rglob('*')):
             if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':
@@ -75,12 +76,14 @@ def archive(folder):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('name')
     parser.add_argument('--archive',action='store_true')
     args=parser.parse_args()
-    folder=(ROOT/'release'/args.name).resolve()
-    if folder.parent!=(ROOT/'release').resolve() or not args.name.replace('-','').isalnum():
-        raise ValueError('请使用唯一的字母数字构建名称。')
+    version=json.loads((ROOT/'package.json').read_text(encoding='utf-8-sig'))['version']
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
+        raise ValueError('package.json 的版本号须为主版本.次版本.修订号。')
+    folder=(ROOT/'release'/f'DaysCom-{version}').resolve()
+    if folder.parent!=(ROOT/'release').resolve():
+        raise ValueError('发布目录必须位于 release 内。')
     if args.archive:
         archive(folder)
     else:

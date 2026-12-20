@@ -58,14 +58,14 @@ npm.cmd run test:desktop
 
 ## 构建免安装开发版
 
-使用专门为本仓库创建的全新 Python 虚拟环境，按上述步骤安装锁定依赖。运行界面构建后，以新目录名创建应用。下面命令使用 DaysCom-Preview02 举例。已有目录会阻止重复构建，请给新构建使用不同的名称。
+使用本仓库独立的 Python 虚拟环境安装锁定依赖，再运行界面构建。构建脚本从 `package.json` 读取版本号，生成 `release/DaysCom-0.1.0/` 和 `release/DaysCom-0.1.0.zip`。同版本重建前，请先移走旧产物。
 
 ```powershell
-.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py DaysCom-Preview02
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-Preview02/DaysCom.exe).Path
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.0/DaysCom.exe).Path
 node tests/desktop.mjs
 node tests/layout.mjs
-.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py DaysCom-Preview02 --archive
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive
 ```
 
 打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。

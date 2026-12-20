@@ -6,11 +6,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx2 as httpx
-import keyring
 from agents import Agent, Runner, RunConfig, OpenAIResponsesModel, ModelSettings
 
 from .errors import Failure
-from .providers import client_for, validate_text, base_url, VAULT, vault_delete, vault_write, remote_error
+from .providers import client_for, model_code, validate_text, base_url, vault_delete, vault_read, vault_write, remote_error
 
 SERVICES = {'MinerU':'https://mineru.net/api/v4','Firecrawl':'https://api.firecrawl.dev/v2','Tavily':'https://api.tavily.com'}
 KINDS = {'image','file','video','speech','transcribe','search'}
@@ -59,7 +58,7 @@ class Extensions:
         if not rows or not rows[0]['ref']:
             raise Failure('CONFIG_REQUIRED',f'请先在解析与搜索服务中设置 {name}。')
         row=rows[0]
-        secret=keyring.get_password(VAULT,row['ref'])
+        secret=vault_read(row['ref'])
         if not secret:
             raise Failure('CONFIG_REQUIRED',f'{name} 的系统凭据不可用。')
         return row['url'],secret
@@ -132,7 +131,7 @@ class Extensions:
             payload=source.read_bytes()
         try:
             async with client_for(provider) as client,asyncio.timeout(60):
-                remote=model['remote_id']
+                remote=model_code(provider['base_url'],model['remote_id'])
                 if kind=='transcribe':
                     response=await client.audio.transcriptions.create(model=remote,file=(source.name,payload))
                     answer=response.text

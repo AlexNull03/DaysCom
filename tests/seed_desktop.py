@@ -1,7 +1,9 @@
 import sys
 from pathlib import Path
 
-from dayscom.providers import vault_delete, vault_write
+import keyring
+
+from dayscom.providers import VAULT, vault_delete, vault_write
 from dayscom.storage import Storage
 
 
@@ -12,6 +14,8 @@ if sys.argv[1] == "create":
     storage.activate(profile)
     with storage.db as db:
         key = vault_write(profile, "loopback", "dayscom-test-fixture")
+        # Simulate a credential saved by an older build before normalization.
+        keyring.set_password(VAULT, key, "  dayscom-test-fixture\n")
         db.execute("INSERT INTO provider VALUES(?,?,?,?,?,?,?)",
                    ("loopback", "本机测试服务", "chat_completions", sys.argv[3], "本机", key, 0))
         db.execute("INSERT INTO model(id,provider_id,remote_id,source) VALUES(?,?,?,?)",

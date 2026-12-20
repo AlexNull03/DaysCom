@@ -54,6 +54,7 @@ def validate_text(value, name, size, allow_empty=False):
 
 
 def vault_write(profile, provider, value):
+    value = normalize_api_key(value)
     credential = f"{profile}/{provider}/{identifier()}"
     try:
         keyring.set_password(VAULT, credential, value)
@@ -70,11 +71,33 @@ def vault_delete(credential):
             pass
 
 
-def client_for(provider):
+def normalize_api_key(value):
+    """Remove copy/paste padding and reject values that cannot be bearer credentials."""
+    token = value.strip()
+    if not token or any(not 33 <= ord(char) <= 126 for char in token):
+        raise Failure("INVALID_API_KEY_FORMAT", "API Key 含空白或无效字符。请只粘贴密钥本身。")
+    return token
+
+
+def vault_read(credential):
     try:
-        token = keyring.get_password(VAULT, provider["credential_id"]) if provider["credential_id"] else None
+        value = keyring.get_password(VAULT, credential) if credential else None
     except keyring.errors.KeyringError:
         raise Failure("VAULT_UNAVAILABLE", "无法读取系统凭据库。") from None
+    return normalize_api_key(value) if value is not None else None
+
+
+def model_code(endpoint, code):
+    """Accept the product name spelling for this one documented Bailian model."""
+    host = urlsplit(endpoint).hostname or ""
+    official = host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"} or host.endswith(".maas.aliyuncs.com")
+    if official and code.casefold() == "qwen4-max":
+        return "qwen4-max"
+    return code
+
+
+def client_for(provider):
+    token = vault_read(provider["credential_id"])
     if not token:
         raise Failure("CONFIG_REQUIRED", "请在配置中为该供应商保存 API Key。")
     return AsyncOpenAI(
@@ -90,6 +113,11 @@ def remote_error(error):
     if isinstance(error, APITimeoutError):
         return Failure("TIMEOUT", "模型服务响应超时，可以检查网络后重试。", retryable=True)
     if isinstance(error, APIConnectionError):
+        cause = error.__cause__
+        while cause:
+            if isinstance(cause, (httpx.LocalProtocolError, UnicodeEncodeError)):
+                return Failure("REQUEST_FORMAT", "请求格式无法发送。请检查 API Key 与供应商设置。")
+            cause = cause.__cause__
         return Failure("OFFLINE", "无法连接模型服务，请检查服务地址和网络。", retryable=True)
     if isinstance(error, APIStatusError):
         status = error.status_code
