@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import pytest_asyncio
 
 from dayscom.approvals import ApprovalService
+from dayscom.annotations import AnnotationService
 from dayscom.chat import ChatService
 from dayscom.credentials import MemoryCredentialStore
 from dayscom.database import Database
@@ -34,6 +35,7 @@ class ServiceBundle:
     schedule: ScheduleService
     diary: DiaryService
     reader: ReaderService
+    annotations: AnnotationService
     registry: object
 
     def __iter__(self):
@@ -65,12 +67,13 @@ async def services(tmp_path):
     processes = ProcessService(workspace)
     schedule = ScheduleService(db)
     diary = DiaryService(db)
-    reader = ReaderService(db, tmp_path, workspace)
+    annotations = AnnotationService(db)
+    reader = ReaderService(db, tmp_path, workspace, annotations)
     registry = build_tool_registry(db, permissions, approvals, workspace, documents, processes, schedule, diary, reader)
     chat = ChatService(sessions, providers, registry, emit)
     bundle = ServiceBundle(
         db, credentials, providers, sessions, chat, events, permissions, approvals,
-        workspace, documents, processes, schedule, diary, reader, registry,
+        workspace, documents, processes, schedule, diary, reader, annotations, registry,
     )
     yield bundle
     await chat.close()

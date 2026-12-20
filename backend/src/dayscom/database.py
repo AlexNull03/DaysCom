@@ -87,6 +87,28 @@ CREATE TABLE IF NOT EXISTS reader_documents (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reader_original_hash ON reader_documents(original_hash);
+CREATE TABLE IF NOT EXISTS reader_annotations (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    page_number INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotations_document_page ON reader_annotations(document_id, page_number);
+CREATE TABLE IF NOT EXISTS reader_annotation_commands (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    before_json TEXT,
+    after_json TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(document_id, sequence)
+);
+CREATE TABLE IF NOT EXISTS reader_annotation_meta (
+    document_id TEXT PRIMARY KEY,
+    cursor INTEGER NOT NULL,
+    version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS diary_revisions (
     id TEXT PRIMARY KEY,
     entry_id TEXT NOT NULL,

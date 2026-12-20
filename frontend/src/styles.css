@@ -247,3 +247,24 @@ button:disabled { cursor: not-allowed; opacity: .38; }
 .reader-status { display: flex; justify-content: space-between; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--muted); background: #17181d; font-size: 9px; }
 @media (max-width: 900px) { .reader-title { display: none; } .reader-toolbar { gap: 5px; } .reader-controls { flex: 1; justify-content: flex-end; } .pdf-scroll { padding: 12px; } }
 @media (max-width: 720px) { .reader-status span:last-child { display: none; } .document-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* M3 annotation layer */
+.reader-annotation-toolbar { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 8px 14px; border-bottom: 1px solid var(--border); background: #15161b; }
+.reader-annotation-toolbar > button { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: #1e1f25; white-space: nowrap; font-size: 10px; }
+.reader-annotation-toolbar > input[type="color"] { width: 30px; height: 28px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: #1e1f25; }
+.reader-annotation-toolbar > label { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 9px; }
+.reader-annotation-toolbar input[type="range"] { width: 65px; }
+.annotation-count { margin-left: auto; color: var(--muted); white-space: nowrap; font-size: 9px; }
+.reader-notice { display: flex; justify-content: space-between; padding: 8px 14px; background: #26352e; color: #b5d9c3; font-size: 10px; }
+.reader-notice button { border: 0; background: transparent; }
+.annotation-stage { position: relative; margin: 0 auto; }
+.annotation-layer { position: absolute; z-index: 3; inset: 0; pointer-events: none; }
+.annotation-canvas { position: absolute; z-index: 4; inset: 0; pointer-events: auto; touch-action: none; }
+.annotation-canvas.tool-select { pointer-events: none; }
+.annotation-canvas.tool-ink { cursor: crosshair; }
+.annotation-canvas.tool-eraser { cursor: cell; }
+.annotation-canvas.tool-text { cursor: text; }
+.text-annotation, .image-annotation { position: absolute; z-index: 2; overflow: hidden; pointer-events: none; }
+.text-annotation { padding: 4px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
+.image-annotation { object-fit: fill; }
+@media (max-width: 900px) { .annotation-count { display: none; } .reader-annotation-toolbar { padding: 6px 8px; } }

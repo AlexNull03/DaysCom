@@ -91,6 +91,12 @@ app.whenReady().then(() => {
   registerRpc('reader:close', 'reader.close');
   registerRpc('reader:set-state', 'reader.set_state');
   registerRpc('reader:pdf', 'reader.pdf');
+  registerRpc('reader:annotations', 'reader.annotations');
+  registerRpc('reader:apply-annotation', 'reader.apply_annotation');
+  registerRpc('reader:undo', 'reader.undo');
+  registerRpc('reader:redo', 'reader.redo');
+  registerRpc('reader:render-combined', 'reader.render_combined');
+  ipcMain.handle('reader:show-file', (_event, { path: filePath }) => shell.showItemInFolder(filePath));
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

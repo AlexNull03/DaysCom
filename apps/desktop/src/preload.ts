@@ -39,6 +39,12 @@ contextBridge.exposeInMainWorld('daysCom', {
   closeReaderDocument: (instanceId: string) => invoke('reader:close', { instanceId }),
   setReaderState: (instanceId: string, currentPage: number, zoom: number) => invoke('reader:set-state', { instanceId, currentPage, zoom }),
   getReaderPdf: (documentId: string) => invoke('reader:pdf', { documentId }),
+  getReaderAnnotations: (documentId: string, pageNumber?: number) => invoke('reader:annotations', { documentId, pageNumber }),
+  applyReaderAnnotation: (documentId: string, operation: string, annotation: unknown, expectedVersion: number) => invoke('reader:apply-annotation', { documentId, operation, annotation, expectedVersion }),
+  undoReaderAnnotation: (documentId: string) => invoke('reader:undo', { documentId }),
+  redoReaderAnnotation: (documentId: string) => invoke('reader:redo', { documentId }),
+  renderReaderCombined: (documentId: string) => invoke('reader:render-combined', { documentId }),
+  showFileInFolder: (path: string) => invoke('reader:show-file', { path }),
   subscribe: (listener: (event: unknown) => void) => {
     const wrapped = (_event: unknown, payload: unknown) => listener(payload);
     ipcRenderer.on('chat:event', wrapped);

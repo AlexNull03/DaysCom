@@ -14,6 +14,7 @@ from pathlib import Path
 import pymupdf
 
 from .database import Database
+from .annotations import AnnotationService
 from .errors import ServiceError
 from .ids import new_id, now_iso
 from .models import CamelModel
@@ -61,10 +62,11 @@ class ReaderService:
     TEXT_FORMATS = {".txt", ".md", ".markdown", ".html", ".htm"}
     IMAGE_FORMATS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 
-    def __init__(self, db: Database, data_dir: Path, workspace: WorkspaceService):
+    def __init__(self, db: Database, data_dir: Path, workspace: WorkspaceService, annotations: AnnotationService):
         self.db = db
         self.root = data_dir / "reader"
         self.workspace = workspace
+        self.annotations = annotations
         self.instances: dict[str, ReaderInstance] = {}
 
     async def list(self) -> list[dict]:
@@ -189,17 +191,59 @@ class ReaderService:
 
     async def capture_page(self, instance_id: str) -> dict:
         instance = self._instance(instance_id)
-        document = await self.get(instance.document_id)
-        with pymupdf.open(document.normalized_pdf_path) as pdf:
+        rendered = await self.render_combined(instance.document_id)
+        with pymupdf.open(rendered["path"]) as pdf:
             page = pdf[instance.current_page - 1]
             pixmap = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
             data = pixmap.tobytes("png")
-        relative = f".dayscom/reader/{document.id}/page-{instance.current_page}.png"
+        relative = f".dayscom/reader/{instance.document_id}/page-{instance.current_page}.png"
         await self.workspace.write_bytes(relative, data)
         return {
-            "documentId": document.id, "page": instance.current_page, "path": relative,
-            "width": pixmap.width, "height": pixmap.height, "captures": "normalized_pdf_page",
+            "documentId": instance.document_id, "page": instance.current_page, "path": relative,
+            "width": pixmap.width, "height": pixmap.height, "captures": "combined_pdf_page",
         }
+
+    async def render_combined(self, document_id: str) -> dict:
+        document = await self.get(document_id)
+        state = await self.annotations.state(document_id)
+        output = Path(document.normalized_pdf_path).with_name("combined.pdf")
+        temporary = Path(document.normalized_pdf_path).with_name(".combined.partial.pdf")
+        warnings = []
+        with pymupdf.open(document.normalized_pdf_path) as pdf:
+            for annotation in state["annotations"]:
+                page_number = annotation["pageNumber"]
+                if page_number > len(pdf):
+                    warnings.append(f"批注 {annotation['id']} 页码超出文档")
+                    continue
+                page = pdf[page_number - 1]
+                data = annotation["data"]
+                try:
+                    if annotation["type"] == "ink":
+                        points = [pymupdf.Point(point[0], page.rect.height - point[1]) for point in data.get("points", [])]
+                        if len(points) >= 2:
+                            shape = page.new_shape()
+                            shape.draw_polyline(points)
+                            shape.finish(color=_color(data.get("color", "#4f46e5")), width=float(data.get("width", 2)), stroke_opacity=float(data.get("opacity", 1)))
+                            shape.commit()
+                    else:
+                        rect = _annotation_rect(page, data)
+                        if annotation["type"] == "text":
+                            if data.get("background"):
+                                page.draw_rect(rect, fill=_color(data["background"]), color=None, overlay=True)
+                            result = page.insert_textbox(rect, str(data.get("text", "")), fontname="china-s", fontsize=float(data.get("fontSize", 16)), color=_color(data.get("color", "#111111")))
+                            if result < 0:
+                                warnings.append(f"文本批注 {annotation['id']} 可能未完全显示")
+                        else:
+                            encoded = str(data.get("base64", ""))
+                            if not encoded:
+                                warnings.append(f"图片批注 {annotation['id']} 缺少图像数据")
+                                continue
+                            page.insert_image(rect, stream=base64.b64decode(encoded), rotate=int(data.get("rotation", 0)))
+                except Exception as error:
+                    warnings.append(f"批注 {annotation['id']} 渲染失败：{error}")
+            pdf.save(str(temporary))
+        temporary.replace(output)
+        return {"path": str(output), "pageCount": document.page_count, "version": state["version"], "warnings": warnings}
 
     async def _convert_office(self, source: Path, directory: Path) -> str:
         executable = os.environ.get("DAYS_COM_LIBREOFFICE") or shutil.which("soffice")
@@ -284,3 +328,21 @@ class ReaderService:
         if start < 1 or end < start or end > total or end - start >= 20:
             raise ServiceError("invalid_input", f"页码范围必须位于 1-{total}，且单次最多 20 页")
         return list(range(start, end + 1))
+
+
+def _color(value: str) -> tuple[float, float, float]:
+    text = value.lstrip("#")
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    try:
+        return tuple(int(text[index:index + 2], 16) / 255 for index in (0, 2, 4))
+    except (ValueError, IndexError):
+        return (0.1, 0.1, 0.1)
+
+
+def _annotation_rect(page, data: dict) -> pymupdf.Rect:
+    x = float(data.get("x", 50))
+    y = float(data.get("y", 50))
+    width = max(1.0, float(data.get("width", 200)))
+    height = max(1.0, float(data.get("height", 100)))
+    return pymupdf.Rect(x, page.rect.height - y - height, x + width, page.rect.height - y)

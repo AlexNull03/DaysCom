@@ -159,6 +159,36 @@ export interface ReaderOpenResult {
   document: ReaderDocument;
 }
 
+export interface ReaderAnnotation {
+  id: string;
+  documentId: string;
+  pageNumber: number;
+  type: 'ink' | 'text' | 'image';
+  data: {
+    points?: [number, number][];
+    color?: string;
+    width?: number;
+    opacity?: number;
+    x?: number;
+    y?: number;
+    height?: number;
+    text?: string;
+    fontSize?: number;
+    background?: string;
+    base64?: string;
+    dataUrl?: string;
+    rotation?: number;
+  };
+}
+
+export interface AnnotationState {
+  annotations: ReaderAnnotation[];
+  version: number;
+  cursor: number;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
 export interface DaysComApi {
   listProviders(): Promise<ProviderConfig[]>;
   listProviderTemplates(): Promise<ProviderTemplate[]>;
@@ -196,5 +226,11 @@ export interface DaysComApi {
   closeReaderDocument(instanceId: string): Promise<void>;
   setReaderState(instanceId: string, currentPage: number, zoom: number): Promise<ReaderDocument>;
   getReaderPdf(documentId: string): Promise<{ base64: string; bytes: number }>;
+  getReaderAnnotations(documentId: string, pageNumber?: number): Promise<AnnotationState>;
+  applyReaderAnnotation(documentId: string, operation: 'upsert' | 'delete', annotation: ReaderAnnotation, expectedVersion: number): Promise<AnnotationState>;
+  undoReaderAnnotation(documentId: string): Promise<AnnotationState>;
+  redoReaderAnnotation(documentId: string): Promise<AnnotationState>;
+  renderReaderCombined(documentId: string): Promise<{ path: string; pageCount: number; version: number; warnings: string[] }>;
+  showFileInFolder(path: string): Promise<void>;
   subscribe(listener: (event: ChatEvent) => void): () => void;
 }

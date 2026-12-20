@@ -83,5 +83,7 @@ def build_tool_registry(
     add("diary_delete", "删除 AI 可访问日记，需要用户本次确认和正确的 expectedVersion。", "diary.write", schema({"entryId": text("日记 ID"), "expectedVersion": {"type": "integer", "minimum": 1}}, ["entryId", "expectedVersion"]), lambda a, c: diary.delete(a["entryId"], a["expectedVersion"], actor="ai"), True)
     add("reader_get_current_page", "读取当前阅读实例的页码、可见页和缩放。surfaceInstanceId 来自打开的阅读界面。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.current_page(a["surfaceInstanceId"]))
     add("reader_read", "读取当前页或指定页码范围的正文；默认只读当前页，完整文档应分范围读取。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID"), "pageRange": text("可选页码范围，如 2-5")}, ["surfaceInstanceId"]), lambda a, c: reader.read(a["surfaceInstanceId"], a.get("pageRange")))
-    add("reader_capture_view", "截取当前规范化 PDF 页面为 PNG；当前阶段不包含手写或编辑图层。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.capture_page(a["surfaceInstanceId"]))
+    add("reader_capture_view", "截取当前原文与批注共同渲染的 PDF 页面为 PNG。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.capture_page(a["surfaceInstanceId"]))
+    add("reader_get_edits", "读取文档的结构化手写、文本和图片批注，可按页码过滤。", "reader.read", schema({"documentId": text("阅读文档 ID"), "pageNumber": {"type": "integer", "minimum": 1}}, ["documentId"]), lambda a, c: reader.annotations.state(a["documentId"], a.get("pageNumber")))
+    add("reader_render_combined", "把原 PDF 与所有批注合成为新 PDF，返回文件路径、版本和逐批注渲染警告。", "reader.read", schema({"documentId": text("阅读文档 ID")}, ["documentId"]), lambda a, c: reader.render_combined(a["documentId"]))
     return registry

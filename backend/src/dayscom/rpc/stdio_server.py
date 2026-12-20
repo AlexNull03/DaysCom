@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from ..approvals import ApprovalService
+from ..annotations import AnnotationService
 from ..chat import ChatService
 from ..credentials import CredentialStore, MemoryCredentialStore
 from ..database import Database
@@ -37,7 +38,8 @@ class RpcServer:
         self.processes = ProcessService(self.workspace)
         self.schedule = ScheduleService(self.db)
         self.diary = DiaryService(self.db)
-        self.reader = ReaderService(self.db, data_dir, self.workspace)
+        self.annotations = AnnotationService(self.db)
+        self.reader = ReaderService(self.db, data_dir, self.workspace, self.annotations)
         self.registry = build_tool_registry(
             self.db, self.permissions, self.approvals, self.workspace,
             self.documents, self.processes, self.schedule, self.diary, self.reader,
@@ -120,6 +122,11 @@ class RpcServer:
             "reader.close": lambda: self.reader.close(params["instanceId"]),
             "reader.set_state": lambda: self.reader.set_state(params["instanceId"], params["currentPage"], params["zoom"]),
             "reader.pdf": lambda: self.reader.pdf_base64(params["documentId"]),
+            "reader.annotations": lambda: self.annotations.state(params["documentId"], params.get("pageNumber")),
+            "reader.apply_annotation": lambda: self.annotations.apply(params["documentId"], params["operation"], params["annotation"], params["expectedVersion"]),
+            "reader.undo": lambda: self.annotations.undo(params["documentId"]),
+            "reader.redo": lambda: self.annotations.redo(params["documentId"]),
+            "reader.render_combined": lambda: self.reader.render_combined(params["documentId"]),
         }
         handler = handlers.get(method)
         if not handler:
