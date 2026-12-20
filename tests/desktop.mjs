@@ -397,6 +397,17 @@ try {
   await show('城市散步');
   await page.screenshot({path:path.join(evidence,'diary.png')});
   await get('聊天').click();
+  await get('记忆整理').click();
+  await page.locator('.memory-row input').first().check();
+  await get('确认整理本批（1 条）').click();
+  await page.getByLabel('更正记忆').fill('喜欢散步');
+  await get('保存更正').click();
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  await get('记忆整理').click();
+  await get('三级记忆').click();
+  await page.getByLabel('更正记忆').waitFor();
+  assert.equal(await page.getByLabel('更正记忆').inputValue(),'喜欢散步');
+  await get('关闭').click();
   const exportPath = path.join(home,'selection.json');
   await app.evaluate(({dialog},file) => {
     dialog.showSaveDialog = async () => ({canceled:false,filePath:file});

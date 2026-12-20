@@ -517,3 +517,8 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .exchange-list label { display:flex; gap:10px; align-items:center; padding:8px; border-bottom:1px solid var(--line); }
 .exchange-list label:hover { background:var(--raised); }
 .exchange-list small { display:block; color:var(--muted); margin-bottom:4px; }
+.memory-items { max-height:55vh; overflow:auto; padding:5px; }
+.memory-items h3 { padding:10px 0; font-size:15px; color:var(--accent); }
+.memory-row { margin-bottom:12px; padding:10px; display:grid; gap:8px; border:1px solid #343c54; border-radius:10px; overflow-wrap:anywhere; }
+.memory-row summary,.memory-row small { color:var(--muted); }
+.memory-row textarea { width:100%; resize:vertical; }

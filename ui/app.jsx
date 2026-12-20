@@ -6,6 +6,7 @@ import {
 import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
+import Memory from './memory';
 import { Exchange } from './exchange';
 import Composer from './composer';
 import { Calendar, Diary, Reminders } from './planner';
@@ -80,6 +81,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [approvals, setApprovals] = useState([]);
   const [audit, setAudit] = useState([]);
+  const [memoryId,setMemoryId] = useState(null);
   const [exportId,setExportId] = useState(null);
   const [rename, setRename] = useState(null);
   const [away, setAway] = useState(false);
@@ -524,7 +526,7 @@ export default function App() {
             }}><ArrowDown size={15} />回到最新</button>}
             {!current ? <button className="button button--primary start-chat" onClick={direct(newConversation)}>
               <SquarePen size={16} />新建会话</button> :
-              <Composer key={state.profile} draft={draft} setDraft={setLocalDraft} input={input} state={state} model={model}
+              <Composer memory={()=>{setMemoryId(current);setModal('memory');}} key={state.profile} draft={draft} setDraft={setLocalDraft} input={input} state={state} model={model}
                 select={direct(async (id, effort) => { await call('model.select', { id, ...(effort !== undefined ? { effort } : {}) }); await refresh(); })}
                 send={submit} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
                 activeRun={activeRun} sending={sending} active={Boolean(current)} configured={configured}
@@ -585,7 +587,8 @@ export default function App() {
       close={() => setModal(null)} />}
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
-    {modal === 'exchange' && <Exchange initial={exportId} state={state} call={call} refresh={refresh} close={()=>setModal(null)}/>}
+    {modal === 'memory' && memoryId && <Memory id={memoryId} call={call} close={()=>setModal(null)}/>}
+    {modal === 'exchange' && <Exchange memory={id=>{setMemoryId(id);setModal('memory');}} initial={exportId} state={state} call={call} refresh={refresh} close={()=>setModal(null)}/>}
     {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}
     {modal === 'scene-binding' && localScene && <Modal title={`选择${activeArea[1]}会话`} onClose={() => setModal(null)}>
       <div className="video-binding-list">{state.conversations.filter(item => !item.archived).map(item =>

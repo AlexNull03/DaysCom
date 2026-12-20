@@ -2,7 +2,8 @@
 import { Modal, ErrorNotice } from './controls';
 import { shortDate, unwrap } from './api';
 
-export function Exchange({state,call,refresh,initial,close}) {
+export function Exchange({memory,state,call,refresh,initial,close}) {
+  const [imported,setImported] = useState([]);
   const [mode,setMode] = useState('messages'), [id,setId] = useState(initial ?? state.conversations[0]?.id ?? '');
   const [items,setItems] = useState([]), [selection,setSelection] = useState({});
   const [format,setFormat] = useState('json'), [keys,setKeys] = useState(false);
@@ -41,6 +42,7 @@ export function Exchange({state,call,refresh,initial,close}) {
       if (method === 'save') report(`已导出 ${result.name}`);
       if (method === 'import') {
         report(`已导入 ${result.ids.length} 项。`);
+        setImported(result.kind==='conversations'?result.ids:[]);
         setPreview(null);
         await refresh();
       }
@@ -71,6 +73,7 @@ export function Exchange({state,call,refresh,initial,close}) {
         {preview && <><p>{preview.kind==='settings' ? `${preview.count} 个供应商，同名同地址和地区的现有配置将跳过。` : `${preview.count} 个会话，共 ${preview.messages} 条消息。将创建新的独立会话。`}</p>
           <ul className="exchange-list">{preview.names.map((name,i)=><li key={i}>{name}</li>)}</ul>
           {preview.duplicate ? <p>已导入过这份文件。</p> : <button className="button button--primary" disabled={busy} onClick={()=>perform('import')}>确认导入</button>}</>}</>}
+      {mode==='import' && imported.map(id=><button key={id} className="button" onClick={()=>memory(id)}>选择记忆来源 · {state.conversations.find(c=>c.id===id)?.title}</button>)}
       {busy && <p role="status">正在处理…</p>}{success && <p className="text-ok" role="status">{success}</p>}<ErrorNotice message={error}/>
     </div>
   </Modal>;

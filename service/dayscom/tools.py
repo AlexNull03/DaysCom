@@ -23,6 +23,7 @@ class ToolContext:
     allow_files: bool = True
     web: dict | None = None
     scene: str | None = None
+    conversation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,9 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition('memory_search','只读查找当前会话和用户确认可以共享的记忆。仅用于相关的历史问题，返回最多八条及来源。','memory_search',{'query':{'type':'string','description':'需要回忆的关键词'}}),
+    Definition('memory_fragment','按允许的记忆编号分段读取用户来源，最多 3000 字符。来源失效时拒绝。','memory_fragment',{'id':{'type':'string','description':'记忆编号'},'cursor':{'type':'string','description':'分段起始字符，首次为 0'}}),
+    Definition('state_query','只读查询本会话尚未过期的近期状态与有效期。','state_query',{}),
     Definition('reader_current_page','经授权读取提问时的文档页码、当前页最多 12000 字符的原文和前 100 个批注摘要。图片只给位置，不含画面。权限关闭返回 PERMISSION_DENIED。','reader',{}),
     Definition("planner_query", "在已挂载的日历或日记界面查询。需要相应读取授权和用户确认，按日期查询。最多返回 20 项。", "planner_query", {
         "kind":{"type":"string","enum":["calendar","diary"]},
@@ -67,9 +71,11 @@ DEFINITIONS = (
 WRITES = {"write", "move", "delete", "mkdir"}
 
 
-def build_tools():
+def build_tools(allowed=None):
     def register(definition):
         async def invoke(wrapper, raw):
+            if allowed is not None and definition.name not in allowed:
+                return json.dumps(result(error=Failure('PERMISSION_DENIED','本次委派仅限指定的只读范围。')),ensure_ascii=False)
             try:
                 if len(raw) > 100_000:
                     raise ValueError()
@@ -151,7 +157,15 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation == 'reader':
+            if definition.operation in ('memory_search','memory_fragment','state_query'):
+                if not context.conversation:
+                    raise Failure('PERMISSION_DENIED','没有可访问的会话。')
+                if definition.operation == 'memory_fragment':
+                    await self.emit_approval(context,trace,'读取并发送记忆来源片段',{'external':context.provider['base_url'],'query':args['id']})
+                    data=self.service.fragment(context.conversation,args['id'],int(args['cursor']))
+                else:
+                    data=self.service.recall(context.conversation,args.get('query','')[:300],recent=definition.operation=='state_query')
+            elif definition.operation == 'reader':
                 snapshot = self.service.reading_contexts.get(context.run_id)
                 if not snapshot or self.service.storage.pref('reader.read')!='on':
                     raise Failure('PERMISSION_DENIED','请先开启本文件的 AI 伴读权限。')

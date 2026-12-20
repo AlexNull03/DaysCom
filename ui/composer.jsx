@@ -3,7 +3,7 @@ import { ArrowUp, ChevronDown, Ellipsis, Globe2, SlidersHorizontal, Square, Star
 import { effortLabels } from './api';
 import { IconButton, Popup } from './controls';
 
-export default function Composer({ draft, setDraft, input, state, model, select, send, stop, activeRun,
+export default function Composer({ memory, draft, setDraft, input, state, model, select, send, stop, activeRun,
   sending, active, configured, openSettings, usage, estimate }) {
   const [open, setOpen] = useState(null);
   const [mode, setMode] = useState('ask');
@@ -37,7 +37,7 @@ export default function Composer({ draft, setDraft, input, state, model, select,
       disabled={!active} maxLength={20000} rows={3} onChange={e => setDraft(e.target.value)} onKeyDown={keyDown} />
     <div className="composer-tools">
       <div className="tool-buttons">
-        <button type="button" className="toolbar-button memory-button" disabled title="记忆整理在 C 批次启用">记忆整理</button>
+        <button type="button" className="toolbar-button memory-button" onClick={memory}>记忆整理</button>
         <Popup name="model" label={<><span>模型</span><span className="muted toolbar-value">· {model?.remote_id ?? '默认'}</span></>}
           open={open} setOpen={setOpen} className="model-popup">
           <span className="popup-title">本次使用的模型</span>
@@ -76,7 +76,7 @@ export default function Composer({ draft, setDraft, input, state, model, select,
         </Popup>
         <Popup name="extras" open={open} setOpen={setOpen} className="compact-popup"
           label={<><Ellipsis size={17} /><span className="sr-only">更多输入设置</span></>}>
-          <span className="popup-title">记忆整理 · 待接入</span>
+          <button type="button" onClick={()=>{setOpen(null);memory();}}>记忆整理</button>
           <label>思考强度<select value={model?.effort ?? ''} disabled={!model?.efforts.length}
             onChange={e => select(model.id, e.target.value || null)}>
             <option value="">随模型默认</option>
