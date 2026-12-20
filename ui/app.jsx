@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowUpRight, ArrowRight, ChevronLeft, CircleAlert, Copy, Menu, PanelRight, RefreshCw,
   RotateCcw, Sparkles, SquarePen, UserRound,
@@ -9,6 +9,7 @@ import Composer from './composer';
 import Settings from './settings';
 import { areas, Approval, Audit, Profiles, RightPanel, Sidebar, Workspace } from './panels';
 import { VideoChat, VideoPlayer } from './video';
+const Reader = lazy(() => import('./reader'));
 
 const blank = { epoch: 0, profile: null, profiles: [], providers: [], models: [], templates: [], conversations: [], runs: [] };
 
@@ -70,6 +71,7 @@ export default function App() {
   const [rename, setRename] = useState(null);
   const [away, setAway] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [readerUsed, setReaderUsed] = useState(false);
   const [video, setVideo] = useState(null);
   const [videoBinding, setVideoBinding] = useState('');
   const [videoReading, setVideoReading] = useState(false);
@@ -79,6 +81,7 @@ export default function App() {
     sending: false, follow: true, loading: false, persisted: Promise.resolve() });
   const scroller = useRef(null);
   const input = useRef(null);
+  const readerGuard = useRef(null);
   const R = refs.current;
   const user = state.profiles.find(profile => profile.id === state.profile);
   const model = state.models.find(item => item.id === state.selected_model);
@@ -200,7 +203,10 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = window.desktop.subscribe(value => {
       if (value.event === 'before-close') {
-        persistDraft().then(() => window.desktop.closeReady(true)).catch(async error => {
+        persistDraft().then(async () => {
+          const approved = readerGuard.current ? await readerGuard.current() : true;
+          await window.desktop.closeReady(approved);
+        }).catch(async error => {
           const confirmed = await window.desktop.confirm('退出 DaysCom', '有草稿尚未保存。仍要退出吗？', error.message);
           await window.desktop.closeReady(confirmed);
         }).catch(display);
@@ -247,7 +253,10 @@ export default function App() {
     if (R.follow && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }, [rows]);
 
+  useEffect(() => { if (area === 'reader') setReaderUsed(true); }, [area]);
+
   async function switchUser(id) {
+    if (id !== state.profile && readerGuard.current && !await readerGuard.current()) return;
     await persistDraft();
     ++R.switchId;
     setSwitching(true);
@@ -414,7 +423,7 @@ export default function App() {
       {connection === 'offline' ? <div className="unavailable"><CircleAlert size={30} /><h1>本地连接已断开</h1>
         <button className="button" onClick={connect}><RefreshCw size={16} />重新连接</button></div>
         : connection === 'loading' || switching ? <div className="unavailable" role="status">正在打开工作台…</div>
-        : area === 'video' ? null : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
+        : area === 'video' || area === 'reader' ? null : area !== 'chat' ? <div className="unavailable"><ActiveIcon size={32} /><h1>{activeArea[1]}</h1>
           <p>{['reader', 'video', 'browser'].includes(area) ? '将在内容陪伴批次开放。' : '将在日常生活批次开放。'}</p>
           <button className="button" type="button" onClick={() => setArea('chat')}><ChevronLeft size={16} />返回聊天</button></div>
         : <>
@@ -445,6 +454,11 @@ export default function App() {
         </>}
       {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
         asset={video} setAsset={changeVideo} player={player} epoch={state.epoch} allowOpen={Boolean(user)} />}
+      {connection === 'ready' && !switching && (readerUsed || area === 'reader') &&
+        <Suspense fallback={area === 'reader' ? <p className="unavailable" role="status">正在打开阅读器…</p> : null}>
+          <Reader key={`reader/${state.profile ?? 'empty'}`} shown={area === 'reader'}
+            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} />
+        </Suspense>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
         <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
           submit={() => submit({ mode: 'ask', online: false }, null, true)} run={activeRun}

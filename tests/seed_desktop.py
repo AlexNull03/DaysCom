@@ -18,6 +18,19 @@ if sys.argv[1] == "create":
                    ("fixture-model", "loopback", "dayscom-test-model", "手工"))
     storage.pref("model", "fixture-model")
     storage.pref("workspace", sys.argv[4])
+    from reportlab.pdfgen.canvas import Canvas
+    pdf = Canvas(str(Path(sys.argv[2]) / "two-pages.pdf"), pagesize=(450, 500))
+    pdf.drawString(50, 430, "SAMPLE PAGE 1")
+    pdf.showPage()
+    pdf.drawString(50, 430, "SAMPLE PAGE 2")
+    pdf.save()
+elif sys.argv[1] == "read-pdf":
+    from pypdf import PdfReader
+    result = PdfReader(Path(sys.argv[2]) / "composite.pdf")
+    assert len(result.pages) == 2
+    assert "SAMPLE PAGE 1" in result.pages[0].extract_text()
+    content = result.pages[1].extract_text()
+    assert "SAMPLE PAGE 2" in content and "Export annotation" in content
 else:
     for profile in storage.list_profiles():
         storage.activate(profile["id"])

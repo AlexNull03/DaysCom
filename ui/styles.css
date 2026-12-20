@@ -307,6 +307,22 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .video-chat--small { height: auto; min-height: 45px; width: min(340px, 94%); }
 .reply-preview { border: 0; background: transparent; text-align: left; color: var(--type-accent); max-height: 42px;
   overflow: hidden; padding: 3px 9px; white-space: normal; mask-image: linear-gradient(black 53%, transparent); }
+.reader-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 15px; }
+.reader-pane[hidden] { display: none; }
+.reader-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.reader-top .button-line { margin: 0; }
+.reader-top .header-leading > svg { color: var(--accent); flex: 0 0 auto; }
+.reader-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.reader-tools button[aria-pressed=true] { background: var(--selected); color: var(--type-accent); }
+.reader-tools select { padding: 4px 6px; }
+.page-field { width: 50px; padding: 5px; text-align: center; }
+.pdf-scroll { background: #1b2030; overflow: auto; flex: 1 1 0; min-height: 0; border-radius: 9px; padding: 12px; }
+.pdf-page { position: relative; margin: 0 auto 12px; background: #fff; }
+.pdf-page > canvas, .pdf-layer { position: absolute; width: 100%; height: 100%; inset: 0; }
+.drawing-view .pdf-layer { pointer-events: none; }
+.drawing-ink .pdf-layer { touch-action: none; cursor: crosshair; }
+.drawing-erase .pdf-layer, .drawing-text .pdf-layer { cursor: crosshair; }
+.pdf-layer text { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
 
 @media (min-width: 1120px) and (min-aspect-ratio: 1/1) {
   .workbench:not(.workbench--inspector) { grid-template-columns: 242px minmax(0,1fr); }

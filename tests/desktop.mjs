@@ -104,6 +104,7 @@ async function show(text) {
 async function start() {
   app = await electron.launch({ args: [root], cwd: root, env: { ...env, DAYSCOM_DATA_DIR: home } });
   page = await app.firstWindow();
+  page.setDefaultTimeout(10000);
   page.on('pageerror', error => problems.push(error.message));
 }
 async function signIn() {
@@ -232,6 +233,58 @@ try {
   await get('关闭视频').click();
   await show('播放本地视频');
   assert.equal(await page.locator('.binding-label').count(), 0);
+
+  const pdf = path.join(home, 'two-pages.pdf');
+  const annotated = path.join(home, 'composite.pdf');
+  const originalPdf = await readFile(pdf);
+  await app.evaluate(({ dialog }, [pdf, annotated]) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [pdf] });
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: annotated });
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+  }, [pdf, annotated]);
+  await get('阅读').click();
+  await page.waitForFunction(() => document.querySelector('.header-context')?.textContent.trim() === '阅读');
+  await get('打开 PDF').click();
+  await page.getByLabel('PDF 第 1 页', { exact: true }).waitFor();
+  await get('下一页').click();
+  await page.getByLabel('PDF 第 2 页', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('canvas[aria-label="PDF 第 2 页"]')?.height > 400);
+  await get('手写').click();
+  const pdfLayer = page.locator('.pdf-layer');
+  const rect = await pdfLayer.boundingBox();
+  await page.mouse.move(rect.x + 70, rect.y + 130);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + 161, rect.y + 158, { steps: 12 });
+  await page.mouse.up();
+  await page.locator('svg polyline[data-mark]').waitFor();
+  await get('撤回').click();
+  assert.equal(await page.locator('svg polyline[data-mark]').count(), 0);
+  await get('反撤回').click();
+  await get('擦除笔画或文本').click();
+  const stroke = page.locator('svg polyline[data-mark]');
+  await stroke.dispatchEvent('pointerdown', { button: 0 });
+  assert.equal(await stroke.count(), 0);
+  await get('撤回').click();
+  await get('放大 PDF').click();
+  await show('115%');
+  await get('文本批注').click();
+  await pdfLayer.click({ position: { x: 60, y: 200 } });
+  await page.getByRole('textbox', { name: '批注内容' }).fill('Export annotation');
+  await get('插入文字').click();
+  await show('Export annotation');
+  await get('保存批注').click();
+  await show('批注已保存。');
+  await get('导出带批注的 PDF').click();
+  await show('已导出 composite.pdf');
+  await execute(python, [path.join(root, 'tests', 'seed_desktop.py'), 'read-pdf', home], { env });
+  assert.deepEqual(await readFile(pdf), originalPdf);
+  await page.screenshot({ path: path.join(evidence, 'reader.png') });
+  await get('关闭文档').click();
+  await get('打开 PDF').click();
+  await get('下一页').click();
+  await show('Export annotation');
+  await get('关闭文档').click();
+
   await get('聊天').click();
   await input.fill('保留的草稿');
 
@@ -260,11 +313,13 @@ try {
   await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: '给 DaysCom 写消息' }).inputValue(), '保留的草稿');
   assert.deepEqual(problems, []);
-  console.log('Electron + Python + Agents SDK: chat, permissions, drafts, five layouts, video playback, frame, clip and session binding.');
+  console.log('Electron + Python + Agents SDK: chat, permissions, layouts, video, PDF annotation and export.');
 } catch (error) {
   if (page && !page.isClosed()) {
     await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});
     console.error((await page.locator('main').innerText().catch(() => '')).slice(-1500));
+    console.error('Renderer exceptions:', problems);
+    console.error('PDF controls:', await page.locator('.reader-pane').textContent({ timeout: 1000 }).catch(() => 'missing'));
   }
   throw error;
 } finally {

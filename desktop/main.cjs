@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Bridge } = require('./bridge.cjs');
 const { FORMATS, VideoSource } = require('./media.cjs');
+const { Reader } = require('./reader.cjs');
 
 const root = path.join(__dirname, '..');
 const index = path.join(root, 'dist', 'index.html');
@@ -13,6 +14,8 @@ let bridge;
 let closeAllowed = false;
 let closeRequested = false;
 let profileEpoch = 0;
+let profileId = null;
+let reader;
 const video = new VideoSource({
   probe: path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe'),
   encode: path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe'),
@@ -47,11 +50,15 @@ function trustedFullscreen(contents, permission, details) {
 
 function connect() {
   profileEpoch = 0;
+  profileId = null;
+  reader?.close();
   video.close();
   const venv = process.platform === 'win32'
     ? path.join(root, '.dayscom-venv', 'Scripts', 'python.exe')
     : path.join(root, '.dayscom-venv', 'bin', 'python');
   const python = process.env.DAYSCOM_PYTHON || (existsSync(venv) ? venv : 'python');
+  const dataRoot = path.join(app.getPath('userData'), 'profiles-v1');
+  reader = new Reader(dataRoot, python, path.join(root, 'service'));
   const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
   for (const key of Object.keys(env)) {
     if (/^(?:PYTHONPATH|PYTHONHOME|OPENAI_.*|.*_API_KEY)$/i.test(key)) delete env[key];
@@ -109,9 +116,41 @@ if (!app.requestSingleInstanceLock()) {
       const result = await bridge.send(method, params, epoch);
       if (method === 'profile.activate' && result.ok && result.data.epoch !== profileEpoch) {
         video.close();
+        reader.close();
         profileEpoch = result.data.epoch;
+        profileId = result.data.profile;
       }
       return result;
+    });
+
+    ipcMain.handle('dayscom:reader', async (event, operation, params, epoch) => {
+      verify(event);
+      if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '请先选择本机用户。' } };
+      try {
+        let data = null;
+        if (operation === 'open') {
+          const selected = await dialog.showOpenDialog(window, {
+            title: '打开本地 PDF', properties: ['openFile'], filters: [{ name: 'PDF', extensions: ['pdf'] }],
+          });
+          if (!selected.canceled && epoch === profileEpoch) data = await reader.open(selected.filePaths[0], epoch, profileId);
+        } else {
+          const item = reader.get(params.id, epoch);
+          if (operation === 'close') reader.close();
+          else if (operation === 'save') data = await reader.save(item, params.layer);
+          else if (operation === 'export') {
+            const target = await dialog.showSaveDialog(window, {
+              title: '导出带批注的 PDF', defaultPath: path.basename(item.file, '.pdf') + '-批注.pdf',
+              filters: [{ name: 'PDF', extensions: ['pdf'] }],
+            });
+            if (!target.canceled && epoch === profileEpoch && reader.get(params.id, epoch) === item) {
+              data = await reader.export(item, params.layer, target.filePath);
+            }
+          } else throw new Error('未知阅读操作。');
+        }
+        return { ok: true, data };
+      } catch (error) {
+        return { ok: false, error: { message: error.code ? '无法访问所选文件。' : error.message } };
+      }
     });
 
     ipcMain.handle('dayscom:video', async (event, operation, params, epoch) => {
@@ -202,6 +241,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     video.close();
+    reader?.close();
     bridge?.close();
   });
   app.on('window-all-closed', () => app.quit());
