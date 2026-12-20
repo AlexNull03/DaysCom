@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -99,7 +100,7 @@ class VideoService:
         return {"path": output, "startMs": start_ms, "endMs": end_ms, "videoId": video_id}
 
     async def _ffmpeg(self, arguments: list[str]) -> None:
-        executable = shutil.which("ffmpeg") or "ffmpeg"
+        executable = os.environ.get("DAYS_COM_FFMPEG") or shutil.which("ffmpeg") or "ffmpeg"
         try:
             process = await asyncio.create_subprocess_exec(executable, *arguments, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except FileNotFoundError as error:

@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 import pymupdf
+import requests
 
 from .credentials import CredentialStore
 from .database import Database
@@ -86,9 +87,8 @@ class OcrService:
 
     async def _upload(self, url: str, source: Path) -> None:
         def call():
-            request = urllib.request.Request(url, data=source.read_bytes(), headers={"Content-Type": "application/pdf"}, method="PUT")
-            with urllib.request.urlopen(request, timeout=90):
-                pass
+            response = requests.put(url, data=source.read_bytes(), timeout=90)
+            response.raise_for_status()
         await asyncio.to_thread(call)
 
     async def _download(self, url: str) -> bytes:
@@ -102,15 +102,16 @@ class OcrService:
         archive_path = directory / "mineru-result.zip"
         archive_path.write_bytes(data)
         with zipfile.ZipFile(archive_path) as archive:
-            names = [name for name in archive.namelist() if name.endswith(("middle.json", "model.json"))]
+            names = [name for name in archive.namelist() if name.endswith(("middle.json", "model.json", "content_list.json"))]
             for name in names:
                 value = json.loads(archive.read(name).decode("utf-8"))
                 spans = []
                 def walk(node, page=0):
                     if isinstance(node, dict):
                         page = node.get("page_idx", node.get("page_no", page))
-                        if isinstance(node.get("content"), str) and isinstance(node.get("bbox"), list) and len(node["bbox"]) == 4:
-                            spans.append({"page": int(page), "text": node["content"], "bbox": node["bbox"]})
+                        text_value = node.get("content") if isinstance(node.get("content"), str) else node.get("text")
+                        if isinstance(text_value, str) and isinstance(node.get("bbox"), list) and len(node["bbox"]) == 4:
+                            spans.append({"page": int(page), "text": text_value, "bbox": node["bbox"]})
                         for child in node.values():
                             walk(child, page)
                     elif isinstance(node, list):
@@ -133,7 +134,11 @@ class OcrService:
                 text = span["text"].strip()
                 if not text or rect.is_empty:
                     continue
-                pdf[index].insert_textbox(rect, text, fontname="china-s", fontsize=max(4, min(24, rect.height * 0.8)), render_mode=3)
+                fontsize = max(4, min(24, rect.height * 0.8))
+                page = pdf[index]
+                x = max(1, min(page.rect.width - 1, rect.x0))
+                y = max(fontsize + 1, min(page.rect.height - 1, rect.y1))
+                page.insert_text((x, y), text, fontname="china-s", fontsize=fontsize, render_mode=3)
                 count += 1
             pdf.save(str(output))
         return count

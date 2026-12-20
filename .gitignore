@@ -12,6 +12,12 @@
 **/secrets.json
 **/credentials.json
 
+# Build and local binary/tool bundles
+/build/
+/packaging/dist/
+/packaging/work/
+/ffmpeg/
+
 # Python
 __pycache__/
 *.py[cod]
