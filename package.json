@@ -1,0 +1,24 @@
+{
+  "name": "dayscom",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "apps/desktop",
+    "packages/contracts"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n frontend,desktop \"npm run dev -w @dayscom/frontend\" \"npm run dev -w @dayscom/desktop\"",
+    "build": "npm run build -w @dayscom/frontend && npm run build -w @dayscom/desktop",
+    "test:node": "npm run test -w @dayscom/frontend && npm run test -w @dayscom/desktop",
+    "test:python": "node backend/run-tests.mjs",
+    "test:e2e": "npm run test:e2e -w @dayscom/desktop",
+    "test": "npm run test:node && npm run test:python && npm run test:e2e"
+  },
+  "devDependencies": {
+    "concurrently": "10.1.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

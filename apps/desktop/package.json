@@ -1,0 +1,21 @@
+{
+  "name": "@dayscom/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "npm run build && wait-on http://127.0.0.1:5173 && cross-env DAYS_COM_DEV_URL=http://127.0.0.1:5173 electron .",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "test:e2e": "node tests/e2e.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.13",
+    "@playwright/test": "1.66.1",
+    "cross-env": "10.1.0",
+    "electron": "45.8.2",
+    "typescript": "7.1.2",
+    "wait-on": "9.5.1"
+  }
+}

@@ -12,7 +12,28 @@ DaysCom 是一个长期陪伴用户的桌面智能体：以会话和聊天为主
 
 ## 当前状态
 
-项目处于 M1 初期：需求、技术方案和工程协作规范已经建立，桌面应用最小闭环正在开发。具体完成度以 [总体开发进度](dev_progress/总体开发进度.md) 为准。
+项目已完成 M1 桌面最小闭环：支持供应商配置、操作系统凭据库存储、手工和自动模型发现、模型及思考强度切换、SQLite 会话持久化、Agents SDK 流式聊天、Function Tool 调用、停止生成和异常中断恢复。M2 待开始，具体完成度以 [总体开发进度](dev_progress/总体开发进度.md) 为准。
+
+## 本地运行
+
+环境要求：Windows、Python 3.12、Node.js 24 或更高版本。
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r backend/requirements.lock
+.venv/Scripts/python -m pip install -e ./backend --no-deps
+npm ci
+npm run dev
+```
+
+桌面进程会优先使用项目 `.venv`。生产模式构建和完整验收：
+
+```bash
+npm run build
+npm test
+```
+
+测试包含前端状态测试、桌面 RPC 测试、Python 会话与 Agents SDK 工具调用集成测试，以及真实 Electron 中的供应商配置、模型发现、流式回复和重启持久化验收。外部供应商的账户与具体模型能力仍需用户配置后分别实测。
 
 ## 文档
 

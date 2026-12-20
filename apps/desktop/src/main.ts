@@ -1,0 +1,76 @@
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import path from 'node:path';
+import { PythonRpc } from './pythonRpc';
+
+let backend: PythonRpc | null = null;
+let mainWindow: BrowserWindow | null = null;
+
+const rootDirectory = path.resolve(__dirname, '../../..');
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 360,
+    minHeight: 640,
+    backgroundColor: '#101114',
+    title: 'DaysCom',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  const developmentUrl = process.env.DAYS_COM_DEV_URL;
+  if (developmentUrl) void mainWindow.loadURL(developmentUrl);
+  else void mainWindow.loadFile(path.join(rootDirectory, 'frontend', 'dist', 'index.html'));
+}
+
+function registerRpc(channel: string, method: string): void {
+  ipcMain.handle(channel, (_event, payload = {}) => {
+    if (!backend) throw new Error('Python 后端尚未启动');
+    return backend.request(method, payload);
+  });
+}
+
+app.whenReady().then(() => {
+  backend = PythonRpc.launch(rootDirectory, process.env.DAYS_COM_DATA_DIR || app.getPath('userData'));
+  backend.on('chat-event', (event) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('chat:event', event);
+  });
+  registerRpc('app:ping', 'app.ping');
+  registerRpc('provider:list', 'provider.list');
+  registerRpc('provider:templates', 'provider.templates');
+  registerRpc('provider:save', 'provider.save');
+  registerRpc('provider:set-active', 'provider.set_active');
+  registerRpc('provider:select-model', 'provider.select_model');
+  registerRpc('provider:discover-models', 'provider.discover_models');
+  registerRpc('session:list', 'session.list');
+  registerRpc('session:create', 'session.create');
+  registerRpc('session:rename', 'session.rename');
+  registerRpc('session:archive', 'session.archive');
+  registerRpc('session:delete', 'session.delete');
+  registerRpc('session:messages', 'session.messages');
+  registerRpc('chat:send', 'chat.send');
+  registerRpc('chat:cancel', 'chat.cancel');
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+}).catch((error) => console.error('DaysCom 启动失败', error));
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('will-quit', () => {
+  backend?.close();
+  backend = null;
+});
