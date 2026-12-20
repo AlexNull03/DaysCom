@@ -36,6 +36,10 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
+    Definition('net_lookup','联网后使用独立检索 Tavily、网页正文 Firecrawl 或 MinerU URL 解析任务。需要单独凭据、联网开关和确认。','net_lookup',{
+        'service':{'type':'string','enum':['Tavily','Firecrawl','MinerU']},
+        'value':{'type':'string','description':'检索词或公开 HTTPS 文档网址'},
+    }),
     Definition('memory_search','只读查找当前会话和用户确认可以共享的记忆。仅用于相关的历史问题，返回最多八条及来源。','memory_search',{'query':{'type':'string','description':'需要回忆的关键词'}}),
     Definition('memory_fragment','按允许的记忆编号分段读取用户来源，最多 3000 字符。来源失效时拒绝。','memory_fragment',{'id':{'type':'string','description':'记忆编号'},'cursor':{'type':'string','description':'分段起始字符，首次为 0'}}),
     Definition('state_query','只读查询本会话尚未过期的近期状态与有效期。','state_query',{}),
@@ -157,7 +161,9 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or context.run_id not in self.service.runs:
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
-            if definition.operation in ('memory_search','memory_fragment','state_query'):
+            if definition.operation == 'net_lookup':
+                data=await self.service.net_lookup(args['service'],args['value'],trace,context)
+            elif definition.operation in ('memory_search','memory_fragment','state_query'):
                 if not context.conversation:
                     raise Failure('PERMISSION_DENIED','没有可访问的会话。')
                 if definition.operation == 'memory_fragment':

@@ -179,7 +179,7 @@ export function Audit({ log, close }) {
   </Modal>;
 }
 
-export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange, auto }) {
+export function RightPanel({ shown, close, state, model, provider, openSettings, workspace, audit, video, web, scene, exchange, auto, services, media }) {
   return <aside className={`inspector ${shown ? 'inspector--open' : ''}`} aria-label="本会话设置">
     <div className="inspector-header"><h2>{video ? 'AI 陪看' : '本会话'}</h2><IconButton icon={X} label="关闭会话设置" onClick={close} /></div>
     <div className="inspector-content">
@@ -230,6 +230,8 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <button className="inspector-row" type="button" disabled={!state.profile} onClick={audit}>
           <ClipboardList size={16} /><span>工具记录</span>
         </button>
+        <button className="inspector-row" onClick={media} disabled={!state.profile}><FileText size={16}/>文件、图片与语音</button>
+        <button className="inspector-row" onClick={services} disabled={!state.profile}><Compass size={16}/>解析与搜索服务</button>
         <button className="inspector-row" type="button" onClick={exchange} disabled={!state.profile}><Download size={16}/><span>数据导入与导出</span></button>
       </section>
     </div>

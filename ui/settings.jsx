@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowDownToLine, ChevronsUpDown, KeyRound, Plus, ShieldCheck, Star } from 'lucide-react';
+import { mediaKinds } from './services';
 import { effortLabels } from './api';
 import { ErrorNotice, Modal } from './controls';
 
@@ -118,9 +119,14 @@ export default function Settings({ state, call, refresh, close }) {
             onChange={e => modelField('favorite', e.target.checked)} /><Star size={14} />收藏此模型</label>
           <label className="check-label"><input type="checkbox" disabled={busy} checked={model.temperature_supported}
             onChange={e => modelField('temperature_supported', e.target.checked)} />已知此模型支持温度参数</label>
+          <fieldset><legend>模型原生能力 · 用户声明</legend><div className="check-grid">
+            {Object.entries({...mediaKinds,search:'内置搜索'}).map(([kind,label])=><label className="check-label" key={kind}>
+              <input type="checkbox" disabled={busy} checked={model.capabilities?.includes(kind) ?? false}
+                onChange={e=>modelField('capabilities',e.target.checked ? [...(model.capabilities ?? []),kind] : model.capabilities.filter(k=>k!==kind))}/>{label}</label>)}
+          </div></fieldset>
           <div className="inline-status"><ChevronsUpDown size={15} />
-            {model.efforts.length || model.context_limit || model.temperature_supported ? '证据：用户声明。' : '能力状态：未验证。'}
-            图片、文件、视频和解析服务在后续批次接入。
+            {model.efforts.length || model.context_limit || model.temperature_supported || model.capabilities?.length ? '证据：用户声明。' : '能力状态：未验证。'}
+            视频需支持 video_url，PDF 需支持 Responses。
           </div>
           <div className="button-line">
             <button className="button" disabled={busy} onClick={() => work(() => saveModel(false))}>保存模型</button>

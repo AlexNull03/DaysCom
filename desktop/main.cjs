@@ -27,6 +27,7 @@ if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.e
 
 const methods = new Set([
   'proactive.list', 'proactive.tick', 'proactive.set',
+  'extensions.list','extensions.save',
   'memory.sources', 'memory.commit', 'memory.list', 'memory.edit',
   'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'state',
@@ -154,6 +155,22 @@ if (!app.requestSingleInstanceLock()) {
       return result;
     });
 
+    ipcMain.handle('dayscom:media-task', async (event, params, epoch) => {
+      verify(event);
+      const formats = {image:['png','jpg','jpeg','webp'],video:['mp4','webm'],file:['pdf'],speech:['mp3'],transcribe:['mp3','wav','m4a','ogg','webm']};
+      if (!profileEpoch || profileEpoch !== epoch || !Object.hasOwn(formats,params.kind)) return {ok:true,data:null};
+      const output = params.kind === 'speech';
+      const filters=[{name:'媒体文件',extensions:formats[params.kind]}];
+      const choice = output ? await dialog.showSaveDialog(window,{filters,defaultPath:'DaysCom.mp3'}) :
+        await dialog.showOpenDialog(window,{filters,properties:['openFile']});
+      if (choice.canceled || epoch !== profileEpoch) return {ok:true,data:null};
+      const file = output ? choice.filePath : choice.filePaths[0];
+      const answer = await dialog.showMessageBox(window,{type:'question', buttons:['取消','同意发送'],defaultId:0,cancelId:0,
+        message:output ? '把文字发送给语音合成服务？' : `发送完整文件「${path.basename(file)}」？`,
+        detail:`目标服务 ${params.endpoint}\n可能产生供应商费用。`});
+      if (answer.response !== 1 || epoch !== profileEpoch) return {ok:true,data:null};
+      return bridge.send('extensions.media',{...params,path:file},epoch);
+    });
     ipcMain.handle('dayscom:browser', async (event, method, args, epoch) => {
       verify(event);
       if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '浏览会话已结束。' } };

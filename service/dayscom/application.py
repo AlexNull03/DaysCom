@@ -10,6 +10,7 @@ from .providers import (EFFORTS, PROTOCOLS, TEMPLATES, base_url, client_for, mod
 from .planner import Planner
 from .exchange import Exchange
 from .memory import Memory
+from .extensions import Extensions, KINDS
 from .proactive import Proactive
 from .storage import Storage, identifier, now
 from .tools import WRITES, ToolContext, ToolExecution, build_tools
@@ -26,6 +27,7 @@ INSTRUCTIONS = """你是 DaysCom，和用户平等交流。先判断对方在分
 UNAUTHORIZED = {"hello", "profile.list", "profile.create", "profile.activate"}
 METHODS = {name: name.replace(".", "_") for name in (
     "proactive.list", "proactive.tick", "proactive.set",
+    "extensions.list", "extensions.save", "extensions.media",
     "memory.sources", "memory.commit", "memory.list", "memory.edit",
     "exchange.preview", "exchange.inspect", "exchange.import", "exchange.save",
     "reader.revoke", "planner.permission", "calendar.query", "calendar.change", "calendar.due", "calendar.dismiss", "diary.query", "diary.change",
@@ -36,7 +38,7 @@ METHODS = {name: name.replace(".", "_") for name in (
 )}
 
 
-class Application(Planner, Exchange, Memory, Proactive):
+class Application(Planner, Exchange, Memory, Proactive, Extensions):
     def __init__(self, home, broadcast, credential_dialog):
         self.storage = Storage(home)
         self.broadcast = broadcast
@@ -120,6 +122,11 @@ class Application(Planner, Exchange, Memory, Proactive):
         providers = self.storage.rows("SELECT id,name,protocol,base_url,region,"
                                       "credential_id IS NOT NULL AS has_key FROM provider ORDER BY name")
         models = [model_view(row) for row in self.storage.rows("SELECT * FROM model ORDER BY favorite DESC, remote_id LIMIT 1000")]
+        flags = {}
+        for flag in self.storage.rows('SELECT * FROM capability'):
+            flags.setdefault(flag['model'],[]).append(flag['kind'])
+        for model in models:
+            model['capabilities']=flags.get(model['id'],[])
         rights = {key:self.storage.pref(key) == 'on' for key in ('calendar.read','calendar.write','diary.read','diary.write','reader.read')}
         return {**self.hello({}), 'rights':rights, "providers": providers, "models": models,
                 "conversations": self.storage.rows("SELECT id,title,archived,updated FROM conversation ORDER BY updated DESC LIMIT 2000"),
@@ -243,6 +250,7 @@ class Application(Planner, Exchange, Memory, Proactive):
                     (prov_id, name, protocol, endpoint, region, credential)
                 )
                 if changed:
+                    db.execute("DELETE FROM capability WHERE model IN (SELECT id FROM model WHERE provider_id=?)",(prov_id,))
                     db.execute("UPDATE model SET efforts='[]',effort=NULL,context_limit=NULL,temperature_supported=0 WHERE provider_id=?",
                                (prov_id,))
         except Exception:
@@ -299,7 +307,15 @@ class Application(Planner, Exchange, Memory, Proactive):
                 (identifier(), provider["id"], name, "手工", int(bool(params.get("favorite"))),
                  json.dumps(list(dict.fromkeys(efforts))), effort, context, int(bool(params.get("temperature_supported")))),
             )
-        return model_view(self.storage.one("SELECT * FROM model WHERE provider_id=? AND remote_id=?", provider["id"], name))
+            saved = model_view(self.storage.one("SELECT * FROM model WHERE provider_id=? AND remote_id=?", provider["id"], name))
+            if 'capabilities' in params:
+                capabilities = set(params['capabilities'])
+                if not capabilities.issubset(KINDS):
+                    raise ValueError()
+                db.execute('DELETE FROM capability WHERE model=?',(saved['id'],))
+                db.executemany('INSERT INTO capability VALUES(?,?)',[(saved['id'],flag) for flag in capabilities])
+            saved['capabilities']=self.capabilities(saved['id'])
+        return saved
 
     def model_select(self, params):
         model = model_view(self.storage.one("SELECT * FROM model WHERE id=?", params["id"]))
@@ -422,7 +438,7 @@ class Application(Planner, Exchange, Memory, Proactive):
                 for name,role,guide,allowed in (
                     ('memory_secretary','记忆秘书','只按问题查找已确认的用户记忆，保留来源，未找到就明确说明。',{'memory_search','memory_fragment'}),
                     ('recent_state','状态管家','读取并归纳当前会话仍有效的短期状态，给出有效期。',{'state_query'}),
-                    ('research_summary','联网整理','通过获准的联网搜索核对作品、版本、情节范围、人物背景和主题。仅基于检索结果回复并列出处。',{'net_provider_search'}),
+                    ('research_summary','联网整理','通过获准的联网搜索核对作品、版本、情节范围、人物背景和主题。仅基于检索结果回复并列出处。',{'net_provider_search','net_lookup'}),
                 ):
                     delegate=Agent(name=role, instructions=guide, model=remote, model_settings=settings,
                                    tools=build_tools(allowed=allowed))

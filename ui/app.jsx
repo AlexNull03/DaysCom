@@ -6,6 +6,7 @@ import {
 import { Home, Palette, TitleBar, useHistory } from './navigation';
 import { request, shortDate, unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
+import { MediaTask, Services } from './services';
 import Memory from './memory';
 import { Exchange } from './exchange';
 import Composer from './composer';
@@ -468,6 +469,8 @@ export default function App() {
       { key: 'settings', label: '模型与服务配置', group: '设置', run: showSettings },
       { key: 'create', label: '新建会话', group: '操作', run: newConversation },
       { key: 'workspace', label: '工作区与目录授权', group: '设置', run: () => setModal('workspace') },
+      { key:'media',label:'文件、图片与语音',group:'操作',run:()=>setModal('media') },
+      { key:'services',label:'解析与搜索服务',group:'设置',run:()=>setModal('services') },
       { key: 'exchange', label: '数据导入与导出',group:'操作',run:()=>{setExportId(current);setModal('exchange');} },
       { key: 'audit', label: '工具记录', group: '操作', run: showAudit },
       ...state.conversations.map(c => ({ key: c.id, group: c.archived ? '归档' : '会话', label: c.title, run: () => choose(c.id) })),
@@ -578,7 +581,7 @@ export default function App() {
       </nav>
     </main>
     {rightShown && <button type="button" className="scrim inspector-scrim" aria-label="关闭会话设置面板" onClick={() => setRight(false)} />}
-    <RightPanel auto={{scene:area,target:contexts[area],call}} exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
+    <RightPanel media={()=>setModal('media')} services={()=>setModal('services')} auto={{scene:area,target:contexts[area],call}} exchange={()=>{setExportId(current);setModal('exchange');}} shown={rightShown} close={() => setRight(false)} state={state} model={model} provider={provider}
       openSettings={showSettings} workspace={() => setModal('workspace')} audit={direct(showAudit)}
       scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
@@ -600,6 +603,12 @@ export default function App() {
       close={() => setModal(null)} />}
     {modal === 'settings' && user && <Settings state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
+    {modal === 'services' && <Services call={call} close={()=>setModal(null)}/>}
+    {modal === 'media' && <MediaTask state={state} close={()=>setModal(null)} configure={showSettings} insert={direct(async text=>{
+      if(!R.current) await newConversation();
+      if(text.length+R.draft.length+1>20000) {setNotice('草稿超过 20000 字符，请先缩短。');return;}
+      setLocalDraft([R.draft,text].filter(Boolean).join('\n'));setModal(null);setArea('chat');focusComposer();
+    })}/>}
     {modal === 'memory' && memoryId && <Memory id={memoryId} call={call} close={()=>setModal(null)}/>}
     {modal === 'exchange' && <Exchange memory={id=>{setMemoryId(id);setModal('memory');}} initial={exportId} state={state} call={call} refresh={refresh} close={()=>setModal(null)}/>}
     {modal === 'audit' && <Audit log={audit} close={() => setModal(null)} />}

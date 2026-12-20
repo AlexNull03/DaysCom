@@ -412,6 +412,13 @@ try {
   await page.getByLabel('更正记忆').waitFor();
   assert.equal(await page.getByLabel('更正记忆').inputValue(),'喜欢散步');
   await get('关闭').click();
+  await get('解析与搜索服务').click();
+  await show('MinerU · 待配置');
+  await get('关闭').click();
+  await get('文件、图片与语音').click();
+  await page.getByLabel('媒体任务').selectOption('video');
+  await show('请在模型设置中选择支持这项能力的模型，并核对接口类型。');
+  await get('关闭').click();
   const exportPath = path.join(home,'selection.json');
   await app.evaluate(({dialog},file) => {
     dialog.showSaveDialog = async () => ({canceled:false,filePath:file});
