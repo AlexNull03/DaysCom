@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import { PythonRpc } from './pythonRpc';
 
@@ -77,6 +77,20 @@ app.whenReady().then(() => {
   registerRpc('diary:update', 'diary.update');
   registerRpc('diary:delete', 'diary.delete');
   registerRpc('diary:revisions', 'diary.revisions');
+  ipcMain.handle('reader:choose', async () => {
+    if (!mainWindow) return [];
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '可阅读文档', extensions: ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'odt', 'odp', 'rtf', 'txt', 'md', 'markdown', 'html', 'htm', 'png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff', 'webp'] }],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+  registerRpc('reader:list', 'reader.list');
+  registerRpc('reader:import', 'reader.import');
+  registerRpc('reader:open', 'reader.open');
+  registerRpc('reader:close', 'reader.close');
+  registerRpc('reader:set-state', 'reader.set_state');
+  registerRpc('reader:pdf', 'reader.pdf');
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

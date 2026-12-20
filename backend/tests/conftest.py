@@ -10,6 +10,7 @@ from dayscom.diary import DiaryService
 from dayscom.documents import DocumentService
 from dayscom.permissions import PermissionService
 from dayscom.processes import ProcessService
+from dayscom.reader import ReaderService
 from dayscom.providers import ProviderService
 from dayscom.schedule import ScheduleService
 from dayscom.sessions import SessionService
@@ -32,6 +33,7 @@ class ServiceBundle:
     processes: ProcessService
     schedule: ScheduleService
     diary: DiaryService
+    reader: ReaderService
     registry: object
 
     def __iter__(self):
@@ -63,11 +65,12 @@ async def services(tmp_path):
     processes = ProcessService(workspace)
     schedule = ScheduleService(db)
     diary = DiaryService(db)
-    registry = build_tool_registry(db, permissions, approvals, workspace, documents, processes, schedule, diary)
+    reader = ReaderService(db, tmp_path, workspace)
+    registry = build_tool_registry(db, permissions, approvals, workspace, documents, processes, schedule, diary, reader)
     chat = ChatService(sessions, providers, registry, emit)
     bundle = ServiceBundle(
         db, credentials, providers, sessions, chat, events, permissions, approvals,
-        workspace, documents, processes, schedule, diary, registry,
+        workspace, documents, processes, schedule, diary, reader, registry,
     )
     yield bundle
     await chat.close()

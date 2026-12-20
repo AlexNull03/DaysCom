@@ -15,6 +15,7 @@ from ..documents import DocumentService
 from ..errors import ServiceError
 from ..permissions import PermissionService
 from ..processes import ProcessService
+from ..reader import ReaderService
 from ..providers import ProviderService
 from ..schedule import ScheduleService
 from ..sessions import SessionService
@@ -36,9 +37,10 @@ class RpcServer:
         self.processes = ProcessService(self.workspace)
         self.schedule = ScheduleService(self.db)
         self.diary = DiaryService(self.db)
+        self.reader = ReaderService(self.db, data_dir, self.workspace)
         self.registry = build_tool_registry(
             self.db, self.permissions, self.approvals, self.workspace,
-            self.documents, self.processes, self.schedule, self.diary,
+            self.documents, self.processes, self.schedule, self.diary, self.reader,
         )
         self.chat = ChatService(self.sessions, self.providers, self.registry, self.emit)
         self.write_lock = asyncio.Lock()
@@ -112,6 +114,12 @@ class RpcServer:
             "diary.update": lambda: self.diary.update(params["entryId"], params["expectedVersion"], params["patch"]),
             "diary.delete": lambda: self.diary.delete(params["entryId"], params["expectedVersion"]),
             "diary.revisions": lambda: self.diary.revisions(params["entryId"]),
+            "reader.list": self.reader.list,
+            "reader.import": lambda: self.reader.import_document(params["path"]),
+            "reader.open": lambda: self.reader.open_document(params["documentId"]),
+            "reader.close": lambda: self.reader.close(params["instanceId"]),
+            "reader.set_state": lambda: self.reader.set_state(params["instanceId"], params["currentPage"], params["zoom"]),
+            "reader.pdf": lambda: self.reader.pdf_base64(params["documentId"]),
         }
         handler = handlers.get(method)
         if not handler:

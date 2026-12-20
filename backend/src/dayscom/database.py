@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS diary_entries (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS diary_entry_date ON diary_entries(entry_date);
+CREATE TABLE IF NOT EXISTS reader_documents (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    original_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reader_original_hash ON reader_documents(original_hash);
 CREATE TABLE IF NOT EXISTS diary_revisions (
     id TEXT PRIMARY KEY,
     entry_id TEXT NOT NULL,

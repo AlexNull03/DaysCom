@@ -5,15 +5,16 @@ import { SettingsDialog } from './SettingsDialog';
 import { SchedulePage } from './SchedulePage';
 import { DiaryPage } from './DiaryPage';
 import { FeatureAiControls } from './FeatureAiControls';
+import { ReaderPage } from './ReaderPage';
 
 const futureFeatures = [
-  { name: '阅读', enabled: false }, { name: '视频', enabled: false }, { name: '浏览器', enabled: false },
+  { name: '阅读', enabled: true, id: 'reader' as const }, { name: '视频', enabled: false }, { name: '浏览器', enabled: false },
   { name: '日程', enabled: true, id: 'schedule' as const }, { name: '日记', enabled: true, id: 'diary' as const },
 ];
 
 export default function App() {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [activeFeature, setActiveFeature] = useState<'chat' | 'schedule' | 'diary'>('chat');
+  const [activeFeature, setActiveFeature] = useState<'chat' | 'reader' | 'schedule' | 'diary'>('chat');
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [templates, setTemplates] = useState<ProviderTemplate[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
@@ -196,7 +197,7 @@ export default function App() {
         </div>
         <p className="composer-hint">Enter 发送 · Shift + Enter 换行</p>
       </footer>
-    </main> : activeFeature === 'schedule' ? <SchedulePage /> : <DiaryPage />}
+    </main> : activeFeature === 'reader' ? <ReaderPage /> : activeFeature === 'schedule' ? <SchedulePage /> : <DiaryPage />}
 
     <aside className="ai-sidebar">
       <header><span className="eyebrow">COMPANION</span><h3>陪伴设置</h3></header>

@@ -4,9 +4,15 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('@playwright/test');
+const { spawnSync } = require('node:child_process');
 
 const desktopDirectory = path.resolve(__dirname, '..');
+const rootDirectory = path.resolve(desktopDirectory, '../..');
 const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dayscom-e2e-'));
+const sampleDocument = path.join(dataDirectory, 'reader-sample.pdf');
+const python = path.join(rootDirectory, '.venv', 'Scripts', 'python.exe');
+const generated = spawnSync(python, ['-c', "import pymupdf,sys; d=pymupdf.open(); p=d.new_page(); p.insert_text((72,100),'M3 Reader Sample page 1'); p=d.new_page(); p.insert_text((72,100),'M3 Reader Sample page 2'); d.save(sys.argv[1]); d.close()", sampleDocument]);
+assert.equal(generated.status, 0);
 const requests = [];
 let server;
 let application;
@@ -89,6 +95,17 @@ async function launch() {
     application = await launch();
     page = await application.firstWindow();
     await page.locator('.message.assistant .message-content').filter({ hasText: '时间工具已执行。' }).waitFor({ timeout: 20_000 });
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+    }, sampleDocument);
+    await page.getByRole('button', { name: '阅读', exact: true }).click();
+    await page.getByRole('button', { name: '＋ 导入文档' }).click();
+    await page.locator('.react-pdf__Page').waitFor({ timeout: 20_000 });
+    await page.getByRole('button', { name: '下一页' }).click();
+    await page.locator('.reader-status').filter({ hasText: '第 2 页，共 2 页' }).waitFor();
+    await page.waitForTimeout(350);
+    assert.equal(await page.getByLabel('当前页码').inputValue(), '2');
+    if (process.env.DAYS_COM_SCREENSHOT) await page.screenshot({ path: process.env.DAYS_COM_SCREENSHOT, fullPage: true });
     await page.getByRole('button', { name: '日程', exact: true }).click();
     await page.getByRole('button', { name: '＋ 新建日程' }).click();
     await page.getByLabel('日程标题').fill('M2 验收日程');
@@ -100,19 +117,22 @@ async function launch() {
     await page.getByLabel('日记正文').fill('今天完成了工具总线和日程日记。');
     await page.getByRole('button', { name: '保存日记' }).click();
     await page.locator('.diary-list-item').filter({ hasText: 'M2 验收日记' }).waitFor();
-    if (process.env.DAYS_COM_SCREENSHOT) await page.screenshot({ path: process.env.DAYS_COM_SCREENSHOT, fullPage: true });
     await application.close();
     application = null;
 
     application = await launch();
     page = await application.firstWindow();
+    await page.getByRole('button', { name: '阅读', exact: true }).click();
+    await page.locator('.document-card').filter({ hasText: 'reader-sample.pdf' }).click();
+    await page.locator('.react-pdf__Page').waitFor({ timeout: 20_000 });
+    assert.equal(await page.getByLabel('当前页码').inputValue(), '2');
     await page.getByRole('button', { name: '日程', exact: true }).click();
     await page.locator('.event-chip').filter({ hasText: 'M2 验收日程' }).waitFor();
     await page.getByRole('button', { name: '日记', exact: true }).click();
     await page.locator('.diary-list-item').filter({ hasText: 'M2 验收日记' }).waitFor();
     await application.close();
     application = null;
-    console.log('Electron E2E passed: M1 chat plus M2 schedule/diary creation and restart persistence');
+    console.log('Electron E2E passed: M1 chat, M2 schedule/diary and M3 PDF reader creation and restart persistence');
   } catch (error) {
     if (page) {
       console.error('Failed Electron page:', page.url(), await page.locator('body').innerText());

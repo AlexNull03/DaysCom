@@ -136,6 +136,29 @@ export interface ApprovalRequest {
   arguments: Record<string, unknown>;
 }
 
+export interface ReaderDocument {
+  id: string;
+  name: string;
+  originPath: string;
+  sourcePath: string;
+  normalizedPdfPath: string;
+  originalHash: string;
+  sourceFormat: string;
+  converter: string;
+  converterVersion: string;
+  pageCount: number;
+  currentPage: number;
+  zoom: number;
+  ocrStatus: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReaderOpenResult {
+  instanceId: string;
+  document: ReaderDocument;
+}
+
 export interface DaysComApi {
   listProviders(): Promise<ProviderConfig[]>;
   listProviderTemplates(): Promise<ProviderTemplate[]>;
@@ -166,5 +189,12 @@ export interface DaysComApi {
   updateDiary(entryId: string, expectedVersion: number, patch: Partial<DiaryEntry>): Promise<DiaryEntry>;
   deleteDiary(entryId: string, expectedVersion: number): Promise<void>;
   getDiaryRevisions(entryId: string): Promise<DiaryEntry[]>;
+  chooseDocuments(): Promise<string[]>;
+  listReaderDocuments(): Promise<ReaderDocument[]>;
+  importReaderDocument(path: string): Promise<ReaderDocument>;
+  openReaderDocument(documentId: string): Promise<ReaderOpenResult>;
+  closeReaderDocument(instanceId: string): Promise<void>;
+  setReaderState(instanceId: string, currentPage: number, zoom: number): Promise<ReaderDocument>;
+  getReaderPdf(documentId: string): Promise<{ base64: string; bytes: number }>;
   subscribe(listener: (event: ChatEvent) => void): () => void;
 }

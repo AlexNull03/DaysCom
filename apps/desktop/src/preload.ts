@@ -32,6 +32,13 @@ contextBridge.exposeInMainWorld('daysCom', {
   updateDiary: (entryId: string, expectedVersion: number, patch: unknown) => invoke('diary:update', { entryId, expectedVersion, patch }),
   deleteDiary: (entryId: string, expectedVersion: number) => invoke('diary:delete', { entryId, expectedVersion }),
   getDiaryRevisions: (entryId: string) => invoke('diary:revisions', { entryId }),
+  chooseDocuments: () => invoke('reader:choose'),
+  listReaderDocuments: () => invoke('reader:list'),
+  importReaderDocument: (path: string) => invoke('reader:import', { path }),
+  openReaderDocument: (documentId: string) => invoke('reader:open', { documentId }),
+  closeReaderDocument: (instanceId: string) => invoke('reader:close', { instanceId }),
+  setReaderState: (instanceId: string, currentPage: number, zoom: number) => invoke('reader:set-state', { instanceId, currentPage, zoom }),
+  getReaderPdf: (documentId: string) => invoke('reader:pdf', { documentId }),
   subscribe: (listener: (event: unknown) => void) => {
     const wrapped = (_event: unknown, payload: unknown) => listener(payload);
     ipcRenderer.on('chat:event', wrapped);

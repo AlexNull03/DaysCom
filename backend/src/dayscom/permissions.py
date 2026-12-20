@@ -17,6 +17,7 @@ PERMISSIONS = {
     "schedule.write": {"label": "AI 写入日程", "description": "允许 Agent 创建和修改日程。", "enabled": False, "risk": "medium"},
     "diary.read": {"label": "AI 读取日记", "description": "允许 Agent 读取未单独禁止 AI 访问的日记。", "enabled": True, "risk": "low"},
     "diary.write": {"label": "AI 写入日记", "description": "允许 Agent 以 AI 作者身份创建和修改日记。", "enabled": False, "risk": "medium"},
+    "reader.read": {"label": "AI 伴读", "description": "允许 Agent 读取当前阅读页、正文和页面截图。", "enabled": True, "risk": "low"},
 }
 
 

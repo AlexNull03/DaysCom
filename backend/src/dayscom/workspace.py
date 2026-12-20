@@ -109,6 +109,16 @@ class WorkspaceService:
             handle.write(content)
         return {"path": relative_path, "bytes": target.stat().st_size, "sha256": self.hash_file(target)}
 
+    async def write_bytes(self, relative_path: str, content: bytes) -> dict:
+        if len(content) > 50 * 1024 * 1024:
+            raise ServiceError("invalid_input", "单个二进制写入不能超过 50 MB")
+        target = await self.resolve(relative_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{target.name}.partial")
+        partial.write_bytes(content)
+        partial.replace(target)
+        return {"path": relative_path, "bytes": len(content), "sha256": self.hash_file(target)}
+
     async def move(self, source: str, destination: str) -> dict:
         source_path = await self.resolve(source)
         destination_path = await self.resolve(destination)

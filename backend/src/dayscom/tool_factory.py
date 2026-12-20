@@ -9,6 +9,7 @@ from .diary import DiaryService
 from .documents import DocumentService
 from .permissions import PermissionService
 from .processes import ProcessService
+from .reader import ReaderService
 from .schedule import ScheduleService
 from .tool_registry import ToolContext, ToolDefinition, ToolRegistry
 from .workspace import WorkspaceService
@@ -31,6 +32,7 @@ def build_tool_registry(
     processes: ProcessService,
     schedule: ScheduleService,
     diary: DiaryService,
+    reader: ReaderService,
 ) -> ToolRegistry:
     registry = ToolRegistry(db, permissions, approvals)
 
@@ -79,4 +81,7 @@ def build_tool_registry(
     add("diary_create", "以 AI 作者身份创建日记，不能冒充用户作者。entry 包含 entryDate、title、contentMarkdown、tags。", "diary.write", schema({"entry": {"type": "object"}}, ["entry"]), lambda a, c: diary.create(a["entry"], actor="ai"))
     add("diary_update", "按 entryId 和 expectedVersion 修改 AI 可访问日记；保留修改历史。", "diary.write", schema({"entryId": text("日记 ID"), "expectedVersion": {"type": "integer", "minimum": 1}, "patch": {"type": "object"}}, ["entryId", "expectedVersion", "patch"]), lambda a, c: diary.update(a["entryId"], a["expectedVersion"], a["patch"], actor="ai"))
     add("diary_delete", "删除 AI 可访问日记，需要用户本次确认和正确的 expectedVersion。", "diary.write", schema({"entryId": text("日记 ID"), "expectedVersion": {"type": "integer", "minimum": 1}}, ["entryId", "expectedVersion"]), lambda a, c: diary.delete(a["entryId"], a["expectedVersion"], actor="ai"), True)
+    add("reader_get_current_page", "读取当前阅读实例的页码、可见页和缩放。surfaceInstanceId 来自打开的阅读界面。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.current_page(a["surfaceInstanceId"]))
+    add("reader_read", "读取当前页或指定页码范围的正文；默认只读当前页，完整文档应分范围读取。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID"), "pageRange": text("可选页码范围，如 2-5")}, ["surfaceInstanceId"]), lambda a, c: reader.read(a["surfaceInstanceId"], a.get("pageRange")))
+    add("reader_capture_view", "截取当前规范化 PDF 页面为 PNG；当前阶段不包含手写或编辑图层。", "reader.read", schema({"surfaceInstanceId": text("阅读实例 ID")}, ["surfaceInstanceId"]), lambda a, c: reader.capture_page(a["surfaceInstanceId"]))
     return registry
