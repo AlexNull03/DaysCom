@@ -284,6 +284,14 @@ try {
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
   await get('展开左侧栏').click();
+  const divider=page.getByRole('separator',{name:'调整左栏宽度'});
+  if (await divider.isVisible()) {
+    const initial=Number(await divider.getAttribute('aria-valuenow'));
+    await divider.focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(Number(await divider.getAttribute('aria-valuenow')),initial+10);
+    await page.keyboard.press('ArrowLeft');
+  }
   await page.keyboard.press('Control+k');
   await page.getByRole('textbox', { name: '搜索关键词' }).fill('视频');
   await page.keyboard.press('Enter');
@@ -321,8 +329,8 @@ try {
   await page.screenshot({ path: path.join(evidence, 'rate-limit.png') });
   assert.ok(recorded.some(entry => entry.stream && entry.model === 'dayscom-test-model'));
 
-  await get('提问').click();
-  await get('执行 · 可申请写入').click();
+  await get('禁止执行').click();
+  await get('询问执行').click();
   await typeSend('申请写入一号');
   await show('保存文件');
   await get('拒绝').click();
@@ -372,6 +380,7 @@ try {
   await get('视频全屏').click();
   await get('退出全屏').click();
   await get('保存当前画面').click();
+  await get('选择保存位置').click();
   await show('已保存 frame.png（00:03）');
   assert.deepEqual((await readFile(frame)).subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   const checksum = async (file, filters = []) => {
@@ -470,8 +479,9 @@ try {
   assert.deepEqual(await readFile(pdf), originalPdf);
   await page.screenshot({ path: path.join(evidence, 'reader.png') });
   await get('关闭文档').click();
-  await get('打开文档').click();
-  await get('下一页').click();
+  await get('阅读历史').click();
+  await page.getByRole('dialog',{name:'阅读历史'}).getByRole('button',{name:/two-pages.pdf 第 2 页/}).click();
+  await page.getByLabel('PDF 第 2 页',{exact:true}).waitFor();
   await show('Export annotation');
   await page.locator('.pdf-layer image').waitFor();
   await get('打开阅读对话').click();
@@ -541,6 +551,10 @@ try {
     return w.isResizable() && w.getSize().join() === '540,440' && !!w.getParentWindow();
   }, popupId), true);
   assert.equal(await popup.evaluate(() => typeof window.desktop), 'undefined');
+  await popup.getByRole('button',{name:'收成一行'}).click();
+  await popup.getByRole('button',{name:'展开网页对话'}).waitFor();
+  assert.equal(await popup.getByLabel('执行权限').count(),1);
+  await popup.getByRole('button',{name:'展开网页对话'}).click();
   await popup.getByRole('textbox', { name: '网页对话消息' }).fill('读取页面测试');
   await popup.getByRole('button', { name: '发送网页消息' }).click();
   await show('Agent 正在使用浏览器');
@@ -579,6 +593,7 @@ try {
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await popup.getByText('浏览器标签操作完成。',{exact:true}).waitFor();
   assert.equal(await page.locator('.web-tab').count(),2);
+  assert.equal(await page.getByLabel('Browser Use · 操作网页').isChecked(),true);
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await get('加入书签').click();
@@ -732,5 +747,5 @@ try {
   mock.closeAllConnections();
   await new Promise(resolve => mock.close(resolve));
   await execute(python, [path.join(root, 'tests', 'seed_desktop.py'), 'cleanup', home], { env }).catch(() => {});
-  await rm(home, { recursive: true, force: true, maxRetries:8, retryDelay:150 });
+  await rm(home, { recursive: true, force: true, maxRetries:8, retryDelay:150 }).catch(e=>{if(!failed)throw e;});
 }

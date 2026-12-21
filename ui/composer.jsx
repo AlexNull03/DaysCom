@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
+import { permissionLabels } from './permission';
 import { ArrowUp, ChevronDown, Ellipsis, Globe2, SlidersHorizontal, Square, Star } from 'lucide-react';
 import { effortLabels } from './api';
 import { IconButton, Popup } from './controls';
 
 export default function Composer({ memory, draft, setDraft, input, state, model, select, send, stop, activeRun,
-  sending, active, configured, openSettings, openModels, usage, estimate, online, setOnline }) {
+  sending, active, configured, openSettings, openModels, usage, estimate, online, setOnline, mode, setMode, attach }) {
   const [open, setOpen] = useState(null);
-  const [mode, setMode] = useState('ask');
   const [maxTokens, setMaxTokens] = useState('');
   const [temperature, setTemperature] = useState('');
   const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id || m.id === state.purposes?.chat);
@@ -36,6 +36,7 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
       disabled={!active} maxLength={20000} rows={3} onChange={e => setDraft(e.target.value)} onKeyDown={keyDown} />
     <div className="composer-tools">
       <div className="tool-buttons">
+        <button type="button" className="toolbar-button" aria-label="添加附件" title="添加附件" onClick={attach}>＋</button>
         <button type="button" className="toolbar-button memory-button" onClick={memory}>记忆整理</button>
         <Popup name="model" label={<><span>模型</span><span className="muted toolbar-value">· {model?.display_name || model?.remote_id || '默认'}</span></>}
           open={open} setOpen={setOpen} className="model-popup">
@@ -69,10 +70,10 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
         </Popup>
         <button className={online ? 'toolbar-button toggled' : 'toolbar-button'} type="button"
           aria-pressed={online} onClick={() => setOnline(!online)}><Globe2 size={16} /><span>联网</span></button>
-        <Popup name="mode" label={<><span>{mode === 'ask' ? '提问' : '执行'}</span><ChevronDown size={14} /></>}
+        <Popup name="mode" label={<><span>{permissionLabels[mode]}</span><ChevronDown size={14} /></>}
           open={open} setOpen={setOpen} className="mode-popup">
-          <button type="button" aria-pressed={mode === 'ask'} onClick={() => { setMode('ask'); setOpen(null); }}>提问 · 只读和回答</button>
-          <button type="button" aria-pressed={mode === 'execute'} onClick={() => { setMode('execute'); setOpen(null); }}>执行 · 可申请写入</button>
+          {Object.entries(permissionLabels).map(([id,label])=><button key={id} type="button" aria-pressed={mode===id}
+            onClick={()=>{setMode(id);setOpen(null);}}>{label}</button>)}
         </Popup>
         <Popup name="extras" open={open} setOpen={setOpen} className="compact-popup"
           label={<><Ellipsis size={17} /><span className="sr-only">更多输入设置</span></>}>
@@ -87,8 +88,8 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
             onChange={e => setMaxTokens(e.target.value)} /></label>
           {model?.temperature_supported && <label>温度<input value={temperature} step="any" min="0" max="2" type="number"
             placeholder="模型默认" onChange={e => setTemperature(e.target.value)} /></label>}
-          <label>提问模式<select value={mode} onChange={e => setMode(e.target.value)}>
-            <option value="ask">提问 · 只读和回答</option><option value="execute">执行 · 可申请写入</option>
+          <label>执行权限<select value={mode} onChange={e => setMode(e.target.value)}>
+            {Object.entries(permissionLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
           </select></label>
         </Popup>
       </div>

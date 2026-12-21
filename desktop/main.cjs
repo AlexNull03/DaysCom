@@ -1,6 +1,8 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
-const { stat, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { stat, mkdtemp, rm, writeFile, copyFile, mkdir, realpath } = require('node:fs/promises');
+const { constants } = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -8,6 +10,7 @@ const { Bridge } = require('./bridge.cjs');
 const { FORMATS, VideoSource } = require('./media.cjs');
 const { Reader } = require('./reader.cjs');
 const evidence = require('./evidence.cjs');
+const { Library } = require('./library.cjs');
 
 const root = path.join(__dirname, '..');
 const index = path.join(root, 'dist', 'index.html');
@@ -18,11 +21,14 @@ let closeAllowed = false;
 let closeRequested = false;
 let profileEpoch = 0;
 let profileId = null;
+let videoShared = false;
+let library;
 let removingProfile = false;
 let reader;
 let browser;
 let floatingChat;
 let floatingState;
+let expandedFloating;
 const mediaFiles = new Map();
 const activeMedia = new Set();
 const video = new VideoSource({
@@ -32,6 +38,9 @@ const video = new VideoSource({
 protocol.registerSchemesAsPrivileged([{ scheme: 'dayscom-media', privileges: { standard: true, secure: true, stream: true } }]);
 
 if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.env.DAYSCOM_DATA_DIR));
+else if (app.isPackaged && existsSync(path.join(path.dirname(app.getPath('exe')),'DaysCom.portable'))) {
+  app.setPath('userData',path.join(path.dirname(app.getPath('exe')),'UserData'));
+}
 
 const methods = new Set([
   'proactive.list', 'proactive.tick', 'proactive.set', 'scene.update', 'scene.scan',
@@ -62,8 +71,9 @@ function notify(value) {
         data.evidence=await evidence.keep(profileRoot(),profileId,value.conversation,data.path);
       }
       if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
-    }).catch(() => owner.send('media.complete', {
-      trace: value.trace, error: '媒体已更换、未授权或超出此接口的大小限制。请缩短片段后重试。',
+    }).catch(error => owner.send('media.complete', {
+      trace: value.trace, error: /[\u3400-\u9fff]/.test(error.message) && !error.code
+        ? error.message.slice(0,180) : '媒体已更换、未授权或超出接口大小限制。请检查原文件及范围。',
     }, value.epoch).catch(() => {}));
     return;
   }
@@ -87,18 +97,19 @@ function notify(value) {
 
 const profileRoot = () => path.join(app.getPath('userData'),'profiles-v1');
 
-async function prepareMedia({ trace, epoch, source, id, start, end, format, grant }) {
+async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id }) {
   if (epoch !== profileEpoch) throw new Error('Profile changed');
   if (source === 'browser') {
     if (!['pdf','png'].includes(format) || !browser || !grant) throw new Error('浏览器未授权。');
     const owner=browser;
-    const sample=await owner.control.capture(grant,format);
+    const target=owner.control.captureGrant(grant,run_id);
+    const sample=await owner.control.capture(target,format);
     const folder=await mkdtemp(path.join(tmpdir(),'dayscom-agent-web-'));
     try {
       const file=path.join(folder,'page.'+format);
       await writeFile(file,sample,{flag:'wx'});
       if (!activeMedia.has(trace) || browser!==owner || epoch!==profileEpoch ||
-          owner.control.grant()?.generation!==grant.generation) throw new Error('网页已变更。');
+          owner.control.grant()?.generation!==target.generation) throw new Error('网页已变更。');
       mediaFiles.set(trace,folder);
       return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图')};
     } catch (error) {
@@ -113,12 +124,19 @@ async function prepareMedia({ trace, epoch, source, id, start, end, format, gran
     const folder = await mkdtemp(path.join(tmpdir(), 'dayscom-agent-pdf-'));
     try {
       let file = path.join(folder, 'document.pdf');
-      await writeFile(file, sample, { flag: 'wx' });
-      if (start!==null && start!==undefined) {
+      if (marks) await reader.annotated(item,file);
+      else await writeFile(file, sample, { flag: 'wx' });
+      if (selected || start!==null && start!==undefined) {
         const output=path.join(folder,'pages.pdf');
-        await reader.pageRange(file,output,start,end);
+        await reader.pageRange(file,output,start ?? -1,end ?? -1,selected);
         file=output;
       }
+      if (format==='png') {
+        const output=path.join(folder,'page.png');
+        await reader.rasterPage(file,output);
+        file=output;
+      }
+      if ((await stat(file)).size>16*1024*1024) throw new Error('导出文件超过 16 MiB，请减少页面。');
       if (!activeMedia.has(trace) || epoch !== profileEpoch || reader.get(id, epoch) !== item) throw new Error('Document changed');
       mediaFiles.set(trace, folder);
       return { path: file, name: item.name, ...(start>0?{first_page:start,last_page:end}:{}) };
@@ -159,6 +177,7 @@ function updateFloatingChat(data) {
   if (!data) {
     if (floatingChat && !floatingChat.isDestroyed()) floatingChat.destroy();
     floatingChat = null;
+    expandedFloating = null;
     return;
   }
   if (!floatingChat || floatingChat.isDestroyed()) {
@@ -204,6 +223,8 @@ function trustedFullscreen(contents, permission, details) {
 function connect() {
   profileEpoch = 0;
   profileId = null;
+  library=null;
+  videoShared=false;
   browser?.dispose();
   browser = null;
   reader?.close();
@@ -235,6 +256,17 @@ async function openWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  let recovered=false;
+  window.webContents.on('render-process-gone', async () => {
+    if (window.isDestroyed() || closeAllowed) return;
+    updateFloatingChat(null);
+    if (browser) { browser.dispose(); browser=null; }
+    if (!recovered) {
+      recovered=true;
+      await dialog.showMessageBox(window,{type:'warning',message:'界面进程已退出，将重新载入。',detail:'已保存的数据仍保留，未保存的修改可能丢失。'}).catch(()=>{});
+      if (!window.isDestroyed()) window.loadFile(index).catch(()=>{});
+    } else dialog.showErrorBox('DaysCom','界面反复退出，请关闭窗口后重新启动。');
+  });
   window.on('close', (event) => {
     if (closeAllowed || window.webContents.isLoading() || window.webContents.isCrashed()) return;
     event.preventDefault();
@@ -246,7 +278,17 @@ async function openWindow() {
   window.on('maximize', update);
   window.on('unmaximize', update);
   window.webContents.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'r') event.preventDefault();
+    if (input.type!=='keyDown' || !input.control || input.alt || input.meta) return;
+    const key=input.key.toLowerCase();
+    if (key==='r') event.preventDefault();
+    if (['0','-','_','=','+'].includes(key) || ['NumpadAdd','NumpadSubtract','Numpad0'].includes(input.code)) {
+      event.preventDefault();
+      const gw=window.webContents;
+      const factor=key==='0' || input.code==='Numpad0' ? 1 : Math.min(2,Math.max(.75,
+        Math.round((gw.getZoomFactor()+(key==='-' || key==='_' || input.code==='NumpadSubtract' ? -.1 : .1))*100)/100));
+      gw.setZoomFactor(factor);
+      browser?.layout();
+    }
   });
   require('./exchange.cjs').registerExchange(window, verify, () => bridge, () => profileEpoch);
   await window.loadFile(index);
@@ -270,8 +312,20 @@ if (!app.requestSingleInstanceLock()) {
       if (!floatingChat || event.sender !== floatingChat.webContents ||
           event.senderFrame !== floatingChat.webContents.mainFrame || event.senderFrame.url !== trustedUrl + '?floating=1') return null;
       if (action === 'state') return floatingState;
+      if (action==='compact') {
+        if (!expandedFloating) {
+          expandedFloating=floatingChat.getBounds();
+          floatingChat.setMinimumSize(340,85);
+          floatingChat.setSize(expandedFloating.width,90);
+        } else {
+          floatingChat.setMinimumSize(340,265);
+          floatingChat.setSize(expandedFloating.width,expandedFloating.height);
+          expandedFloating=null;
+        }
+        return Boolean(expandedFloating);
+      }
       if (action === 'evidence' && floatingState) return openEvidence(floatingState.conversationId,data);
-      if (['draft','send','stop','main','close','online'].includes(action) && floatingState) {
+      if (['draft','send','stop','main','close','online','mode'].includes(action) && floatingState) {
         notify({ event: 'floating.action', epoch: profileEpoch, action,
           body: typeof data === 'string' ? data.slice(0, 20000) : undefined, conversation_id: floatingState.conversationId });
       }
@@ -323,6 +377,7 @@ if (!app.requestSingleInstanceLock()) {
         params={...params,observations};
       }
       if (method === 'chat.send' || method === 'chat.retry' || method==='scene.scan') {
+        if (epoch!==profileEpoch) return {ok:false,error:{code:'STALE_PROFILE',message:'会话已切换。'}};
         const context = params.video ? video.snapshot(params.video, epoch) : null;
         const reading = params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
         const web = params.web && browser?.bounds ? browser.control.grant() : null;
@@ -346,6 +401,8 @@ if (!app.requestSingleInstanceLock()) {
         updateFloatingChat(null);
         profileEpoch = result.data.epoch;
         profileId = result.data.profile;
+        videoShared = result.data.rights?.['video.read'] === true;
+        library = profileId ? new Library(path.join(profileRoot(),profileId)) : null;
         browser?.dispose();
         browser = null;
       }
@@ -394,18 +451,44 @@ if (!app.requestSingleInstanceLock()) {
         return { ok: false, error: { message: error.code ? '当前浏览器操作无法完成。' : error.message } };
       }
     });
+    ipcMain.handle('dayscom:attachment', async (event, epoch) => {
+      verify(event);
+      if (!epoch || epoch!==profileEpoch || !profileId) return {ok:false,error:{message:'会话已切换。'}};
+      try {
+        const grant=await bridge.send('workspace.root',{},epoch);
+        if (!grant.ok) return grant;
+        const selected=await dialog.showOpenDialog(window,{title:'复制附件到工作区',properties:['openFile']});
+        if (selected.canceled || epoch!==profileEpoch) return {ok:true,data:null};
+        const current=await bridge.send('workspace.root',{},epoch);
+        if (!current.ok || current.data.path!==grant.data.path) throw new Error('工作区授权已变化。');
+        const source=await realpath(selected.filePaths[0]), info=await stat(source);
+        if (!info.isFile() || !info.size || info.size>512*1024*1024) throw new Error('请选择 512 MiB 内的普通文件。');
+        const folder=path.join(grant.data.path,'附件-'+randomUUID().slice(0,12)), name=path.basename(source);
+        if (epoch!==profileEpoch) throw new Error('会话已切换。');
+        await mkdir(folder);
+        const destination=path.join(folder,name);
+        try { await copyFile(source,destination,constants.COPYFILE_EXCL); }
+        catch (error) { await rm(destination,{force:true}).catch(()=>{}); throw error; }
+        return {ok:true,data:{name,relative:path.relative(grant.data.path,destination),size:info.size}};
+      } catch (error) { return {ok:false,error:{message:error.code?'无法复制附件。':error.message}}; }
+    });
+
     ipcMain.handle('dayscom:reader', async (event, operation, params, epoch) => {
       verify(event);
       if (!profileId || epoch !== profileEpoch) return { ok: false, error: { message: '请先选择本机用户。' } };
       try {
         let data = null;
-        if (operation === 'open') {
-          const selected = await dialog.showOpenDialog(window, {
+        if (['history','remove-history','position'].includes(operation)) {
+          data=await library.handle('reader',{'history':'list','remove-history':'remove','position':'position'}[operation],params);
+        } else if (operation === 'open' || operation==='reopen') {
+          const selected = operation==='reopen' ? {canceled:false,filePaths:[(await library.handle('reader','get',params)).file]} : await dialog.showOpenDialog(window, {
             title: '打开阅读文件', properties: ['openFile'], filters: [{ name: '文档与图片', extensions: ['pdf','doc','docx','ppt','pptx','txt','md','markdown','html','htm','png','jpg','jpeg','webp','tif','tiff','bmp'] }],
           });
           if (!selected.canceled && epoch === profileEpoch) {
             const previous = reader.item?.id;
             data = await reader.open(selected.filePaths[0], epoch, profileId);
+            const history=await library.handle('reader','remember',{file:reader.item.original}).catch(()=>null);
+            if (history) { data.historyId=history.id; data.position=history.position; }
             if (previous) await bridge.send('reader.revoke',{id:previous},epoch);
           }
         } else {
@@ -413,6 +496,19 @@ if (!app.requestSingleInstanceLock()) {
           if (operation === 'close') { reader.close(); await bridge.send('reader.revoke',{id:item.id},epoch); }
           else if (operation === 'ocr') data = await reader.recognize(item,params.bytes);
           else if (operation === 'save') data = await reader.save(item, params.layer);
+          else if (operation==='share-marks') {
+            require('./reader.cjs').validateLayer(params.layer);
+            item.agentLayer=params.layer;
+          }
+          else if (operation==='save-project') {
+            const target=await dialog.showSaveDialog(window,{title:'导出可编辑批注工程',
+              defaultPath:path.parse(item.name).name+'.daysmarks',filters:[{name:'DaysCom 批注工程',extensions:['daysmarks']}]});
+            if (!target.canceled && epoch===profileEpoch && reader.get(params.id,epoch)===item) data=await reader.saveProject(item,params.layer,target.filePath);
+          } else if (operation==='load-project') {
+            const target=await dialog.showOpenDialog(window,{title:'导入可编辑批注工程',
+              properties:['openFile'],filters:[{name:'DaysCom 批注工程',extensions:['daysmarks']}]});
+            if (!target.canceled && epoch===profileEpoch && reader.get(params.id,epoch)===item) data=await reader.loadProject(item,target.filePaths[0]);
+          }
           else if (operation === 'export') {
             const target = await dialog.showSaveDialog(window, {
               title: '导出带批注的 PDF', defaultPath: path.parse(item.name).name + '-批注.pdf',
@@ -436,14 +532,19 @@ if (!app.requestSingleInstanceLock()) {
       };
       try {
         let data = null;
-        if (operation === 'open') {
+        if (['history','remove-history','position'].includes(operation)) {
+          data=await library.handle('video',{'history':'list','remove-history':'remove','position':'position'}[operation],params);
+        } else if (operation === 'open' || operation==='reopen') {
           const previous = video.current?.id;
-          const selected = await dialog.showOpenDialog(window, {
+          const selected = operation==='reopen' ? {canceled:false,filePaths:[(await library.handle('video','get',params)).file]} : await dialog.showOpenDialog(window, {
             title: '打开本地视频', properties: ['openFile'],
             filters: [{ name: '视频', extensions: Object.keys(FORMATS).map(extension => extension.slice(1)) }],
           });
           if (!selected.canceled && epoch === profileEpoch) {
             data = await video.open(selected.filePaths[0], epoch);
+            if (videoShared) video.grant=data.id;
+            const history=await library.handle('video','remember',{file:video.current.file}).catch(()=>null);
+            if (history) { data.historyId=history.id; data.position=history.position; }
             if (previous) await bridge.send('video.revoke', { id: previous }, epoch);
           }
         } else if (operation === 'close') {
@@ -452,17 +553,38 @@ if (!app.requestSingleInstanceLock()) {
           await bridge.send('video.revoke', { id: params.id }, epoch);
         } else if (operation === 'permission') {
           const source = video.get(params.id, epoch);
-          video.grant = params.enabled === true ? source.id : null;
+          const reply=await bridge.send('planner.permission',{key:'video.read',enabled:params.enabled},epoch);
+          if (!reply.ok || epoch!==profileEpoch) return reply;
+          videoShared=reply.data.enabled;
+          video.grant = videoShared ? source.id : null;
           if (!video.grant) await bridge.send('video.revoke', { id: source.id }, epoch);
         } else if (operation === 'export') {
           const source = video.get(params.id, epoch);
           const ext = params.kind === 'frame' ? 'png' : 'mp4';
-          const target = await dialog.showSaveDialog(window, {
+          const target = params.save===false ? {canceled:true} : await dialog.showSaveDialog(window, {
             title: params.kind === 'frame' ? '保存视频截图' : '保存视频片段',
             defaultPath: `${path.basename(source.name, path.extname(source.name))}-${params.start}.${ext}`,
             filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
           });
-          if (!target.canceled && epoch === profileEpoch) data = await video.export(params, epoch, target.filePath);
+          if (epoch!==profileEpoch || video.current!==source) throw new Error('视频已更换。');
+          if (!target.canceled) data = await video.export(params, epoch, target.filePath);
+          if (params.send===true) {
+            const profile=profileId;
+            const folder=await mkdtemp(path.join(tmpdir(),'dayscom-user-video-'));
+            try {
+              const file=target.canceled?path.join(folder,'video.'+ext):target.filePath;
+              if (target.canceled) await video.export(params,epoch,file);
+              if (epoch!==profileEpoch || profile!==profileId || video.current!==source) throw new Error('视频已更换。');
+              const config=await bridge.send('media.target',{kind:ext==='png'?'image':'video'},epoch);
+              if (!config.ok) return {ok:true,data:{...data,sendError:config.error.message}};
+              const decision=await dialog.showMessageBox(window,{type:'question',buttons:['取消','发送'],defaultId:0,cancelId:0,
+                message:'将所选视频素材发给模型理解？',detail:config.data.endpoint});
+              if (decision.response===1 && epoch===profileEpoch && video.current===source) {
+                const reply=await bridge.send('extensions.media',{...config.data,path:file,question:'简要描述这个素材中实际可见的内容，说明不确定之处。'},epoch);
+                data={...data,...(reply.ok?{analysis:reply.data.text}:{sendError:reply.error.message})};
+              }
+            } finally { await rm(folder,{recursive:true,force:true}).catch(()=>{}); }
+          }
         } else if (operation === 'cancel') {
           video.cancel(epoch);
         } else throw new Error('未知视频操作。');

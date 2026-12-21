@@ -147,8 +147,35 @@ class Reader {
     return sample;
   }
 
-  pageRange(source, destination, start, end) {
-    return exportPdf(this.python,this.serviceDir,[source,destination,String(start),String(end)],null,'dayscom.pdf_slice');
+  async saveProject(item, layer, file) {
+    if (path.extname(file).toLowerCase()!=='.daysmarks') throw new Error('请选择 .daysmarks 后缀。');
+    validateLayer(layer);
+    await fs.writeFile(file,JSON.stringify({version:1,source:item.digest,layer}),{flag:'wx',encoding:'utf8'});
+    return {name:path.basename(file)};
+  }
+
+  async loadProject(item, file) {
+    const info=await fs.stat(file);
+    if (!info.isFile() || info.size>MAX_LAYER+1024) throw new Error('批注工程文件超出大小限制。');
+    const data=JSON.parse(await fs.readFile(file,'utf8'));
+    if (data.version!==1 || data.source!==item.digest) throw new Error('批注工程版本不兼容或不属于当前文档。');
+    return validateLayer(data.layer);
+  }
+
+  pageRange(source, destination, start, end, selected) {
+    return exportPdf(this.python,this.serviceDir,[source,destination,String(start),String(end),...(selected?[selected.join(',')]:[])],null,'dayscom.pdf_slice');
+  }
+
+  annotated(item, destination) {
+    return exportPdf(this.python,this.serviceDir,[item.file,item.digest,destination],item.agentLayer || []);
+  }
+
+  async rasterPage(input, output) {
+    try {
+      const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+      await runLocal(shell,['-NoProfile','-NonInteractive','-File',path.join(__dirname,'pdf-page.ps1'),'-InputPdf',input,'-OutputPng',output],
+        {windowsHide:true,timeout:30000,maxBuffer:64000});
+    } catch { throw new Error('无法渲染所选 PDF 页，请尝试输出 PDF。'); }
   }
 
   close() {

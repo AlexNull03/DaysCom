@@ -4,7 +4,7 @@ import { Modal, ErrorNotice } from './controls';
 
 const names = { chat:'聊天', reader:'阅读', video:'视频', browser:'浏览器', calendar:'日程',diary:'日记', diary_read:'主动阅读日记',diary_write:'主动写日记' };
 const stamp = value => new Date(value).toLocaleString('zh-CN');
-const defaults = { minutes:120, limit:2, start:22, end:8, mode:'interval', time:'19:00', zone:Intl.DateTimeFormat().resolvedOptions().timeZone };
+const defaults = { minutes:1, limit:24, start:22, end:8, mode:'interval', time:'19:00', zone:Intl.DateTimeFormat().resolvedOptions().timeZone };
 export function Automation({scene, call, state, target}) {
   const [kind,setKind] = useState(''), [options,change] = useState(defaults), [error,fail] = useState('');
   const [data,setData] = useState({jobs:[],history:[]});
@@ -40,6 +40,7 @@ export function Automation({scene, call, state, target}) {
           <label>每日上限<input min="1" max="240" type="number" {...field('limit')}/></label>
           <label>免打扰开始（时）<input type="number" min="0" max="23" {...field('start')}/></label><label>免打扰结束（时）<input type="number" min="0" max="23" {...field('end')}/></label></div>
         <div className="muted">{options.zone} · 模型回复期间和结束后 60 秒不会唤起。开始和结束相同表示全天可用。</div>
+        <div className="muted">若近期没有新消息或共享场景变化，应用不会为了凑次数打扰你。</div>
         <ErrorNotice message={error}/>
         <div className="button-line">{job && <button className="button" onClick={()=>save(false)}>关闭计划</button>}
           <button className="button button--primary" disabled={!target || !state.selected_model} onClick={()=>save(true)}>{job?'更新计划':'启用计划'}</button></div>

@@ -61,12 +61,14 @@ def build(folder):
                    check=True,cwd=folder,env={key:value for key,value in os.environ.items() if not key.startswith('PYTHON')})
 
 
-def archive(folder):
+def archive(folder, portable=False):
     output=folder.with_name(folder.name+'.zip')
     with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as package:
         for file in sorted(folder.rglob('*')):
             if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':
                 package.write(file,file.relative_to(folder.parent))
+        if portable:
+            package.writestr(f'{folder.name}/DaysCom.portable',b'DaysCom portable data mode\n')
     with zipfile.ZipFile(output) as package:
         if package.testzip():
             raise RuntimeError('压缩包校验失败。')
@@ -74,9 +76,36 @@ def archive(folder):
         print(output,hashlib.file_digest(stream,'sha256').hexdigest())
 
 
+def portable_archive(folder):
+    portable=folder.with_name(folder.name+'-Portable')
+    if portable.exists() or portable.with_suffix('.zip').exists():
+        raise FileExistsError('便携版已存在。')
+    tree(folder,portable)
+    try:
+        archive(portable,portable=True)
+    finally:
+        # Created above under release/ from the verified application bundle.
+        shutil.rmtree(portable)
+
+
+def installer(folder, version, compiler):
+    output=folder.with_name(folder.name+'-Setup.exe')
+    if output.exists():
+        raise FileExistsError('安装版已存在。')
+    if not (folder/'DaysCom.exe').is_file():
+        raise FileNotFoundError('请先构建免安装版本。')
+    subprocess.run([str(compiler),f'/DReleaseVersion={version}',f'/DBundle={folder}',
+                    f'/O{folder.parent}',str(ROOT/'distribution/DaysCom.iss')],check=True,cwd=ROOT)
+    if not output.is_file():
+        raise FileNotFoundError(output)
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--archive',action='store_true')
+    action=parser.add_mutually_exclusive_group()
+    action.add_argument('--archive',action='store_true')
+    action.add_argument('--portable',action='store_true')
+    action.add_argument('--installer',type=Path,metavar='ISCC_EXE')
     args=parser.parse_args()
     version=json.loads((ROOT/'package.json').read_text(encoding='utf-8-sig'))['version']
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
@@ -86,5 +115,9 @@ if __name__=='__main__':
         raise ValueError('发布目录必须位于 release 内。')
     if args.archive:
         archive(folder)
+    elif args.portable:
+        portable_archive(folder)
+    elif args.installer:
+        installer(folder,version,args.installer.resolve(strict=True))
     else:
         build(folder)

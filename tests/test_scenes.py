@@ -7,7 +7,8 @@ from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
-from dayscom.tools import ToolContext
+from dayscom.tools import ToolContext, page_selection
+from dayscom.errors import Failure
 
 
 class SceneTest(unittest.IsolatedAsyncioTestCase):
@@ -35,6 +36,11 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p.mediabox.width for p in PdfReader(output).pages],[310,320])
         with self.assertRaises(ValueError):
             slice_pages(source,self.root/'invalid.pdf',0,5)
+        picked=self.root/'picked.pdf'
+        slice_pages(source,picked,-1,-1,page_selection('3,1-2,3',3))
+        self.assertEqual([p.mediabox.width for p in PdfReader(picked).pages],[320,300,310])
+        with self.assertRaises(Failure):
+            page_selection('1-300',300)
 
     def test_activity_rules_discard_unneeded_fields(self):
         params={'kind':'diary','id':self.cid,'event':{'action':'保存日记','body':'private'}}

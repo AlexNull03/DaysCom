@@ -7,6 +7,7 @@ import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import createWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 import { unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
+import { RecentMedia } from './recent-media';
 
 const colors = ['#da4644', '#4864c9', '#e5a62b', '#1e8762', '#25283b'];
 
@@ -110,13 +111,15 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
   const ink = useRef(null), scroller = useRef(null);
   const file = useRef(null), dragging = useRef(null);
   const [selected, select] = useState('');
-  const dirty = layer !== saved;
+  const [toolsVisible,setToolsVisible]=useState(true), [history,setHistory]=useState(false);
+  const dirty = !!asset && layer !== saved && JSON.stringify(layer)!==JSON.stringify(saved);
   useEffect(() => {
     if (asset && pdf) onActivity?.({id:asset.id, page, pages:pdf.numPages});
   }, [asset, pdf, page]);
   useEffect(() => {
     reference.current = async () => {
       if (!pdf || !asset) throw new Error('请先打开可读的文档。');
+      if (layer.length || saved.length) await call('share-marks',{id:asset.id,layer});
       const current = await pdf.getPage(page);
       const content = await current.getTextContent();
       const recognized=layer.find(item=>item.type==='ocr' && item.page===page);
@@ -139,18 +142,26 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     job.promise.then(doc => {
       if (!active) return;
       if (doc.numPages > 2500) throw new Error('当前最多打开 2500 页。');
-      setPdf(doc);
+      const position=Math.max(1,Math.min(asset.position || 1,doc.numPages));
+      setPage(position); setPageInput(String(position)); setPdf(doc);
     }).catch(error => {
       if (active && !error.message.includes('destroy')) setProblem('PDF 无法加载。请检查文件是否加密、损坏或过大。');
     });
     return () => { active = false; void job.destroy().catch(() => {}); };
   }, [asset]);
 
+  useEffect(()=>{
+    if (asset?.historyId && pdf) call('position',{id:asset.historyId,position:page}).catch(()=>{});
+  },[asset,pdf,page]);
+
   async function allowed() {
     if (!dirty) return true;
     return window.desktop.confirm('尚未保存的批注', '放弃本次未保存的批注？', '你可以取消此操作，然后点击保存批注。');
   }
-  guard.current = allowed;
+  useEffect(()=>{
+    guard.current=allowed;
+    return ()=>{ if (guard.current===allowed) guard.current=null; };
+  },[guard,dirty]);
 
   async function work(label, operation) {
     if (busy) return;
@@ -287,7 +298,9 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     <div className="reader-top">
       <div className="header-leading"><BookOpen size={17} /><strong className="ellipsis" title={asset?.name}>{asset?.name ?? '本地文档'}</strong></div>
       <div className="button-line"><button className="button button--small" type="button" onClick={open} disabled={!!busy || !allowOpen}>
-        <FolderOpen size={16} />打开文档</button>{asset && <IconButton icon={X} label="关闭文档" onClick={close} disabled={!!busy} />}</div>
+        <FolderOpen size={16} />打开文档</button>
+        <button className="button button--small" disabled={!allowOpen || !!busy} onClick={()=>setHistory(true)}>阅读历史</button>
+        {asset && <IconButton icon={X} label="关闭文档" onClick={close} disabled={!!busy} />}</div>
     </div>
     <ErrorNotice message={problem} onClose={() => setProblem('')} />
     {busy && <p className="muted" role="status">{busy}</p>}
@@ -306,8 +319,10 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
           setContinuous(!continuous);
           jump(page, true, !continuous);
         }}>{continuous ? '逐页翻页' : '连续滚动'}</button>
+        <button className="button button--small" aria-expanded={toolsVisible} onClick={()=>setToolsVisible(!toolsVisible)}>
+          {toolsVisible?'折叠批注工具':'展开批注工具'}</button>
       </div>
-      <div className="reader-tools" aria-label="批注控件">
+      {toolsVisible && <div className="reader-tools" aria-label="批注控件">
         {actions.map(([key, label, Icon]) => <button className="button button--small" aria-pressed={key === action}
           key={key} type="button" onClick={() => setAction(key)}>{Icon && <Icon size={14} />}{label}</button>)}
         <button className="button button--small" title="在 Windows 本机识别扫描页" disabled={!!busy || !!recognized} onClick={recognize}>识别本页文字</button>
@@ -335,8 +350,14 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
           const out = await call('export', { id: asset.id, layer });
           if (out) setNotice(`已导出 ${out.name}`);
         })}><Download size={15} />导出带批注的 PDF</button>
+        <button className="button button--small" disabled={!!busy} onClick={()=>work('正在导出工程…',async()=>{
+          const result=await call('save-project',{id:asset.id,layer}); if (result) setNotice('已导出 '+result.name);
+        })}>导出批注工程</button>
+        <button className="button button--small" disabled={!!busy} onClick={()=>work('正在导入工程…',async()=>{
+          const result=await call('load-project',{id:asset.id}); if (result) apply(result);
+        })}>导入批注工程</button>
         {dirty && <small className="muted">批注未保存</small>}
-      </div>
+      </div>}
       {recognized && <details className="ocr-text"><summary>查看识别结果 · 第 {page} 页</summary><p>{recognized.words.map(w=>w.text).join(' ')}</p></details>}
       <div className="pdf-scroll" ref={scroller}>
         {pages.map(number => <Page key={`${asset.id}/${continuous}/${number}/${refreshKey}`} doc={pdf} page={number} zoom={zoom}
@@ -345,6 +366,10 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       </div>
     </> : <div className="video-empty"><BookOpen size={35} /><h1>阅读文档与图片</h1>
       <p>{asset && !problem ? '正在载入文档…' : '支持 PDF、Office 文档、文本和常见图片。'}</p></div>}
+    {history && <RecentMedia kind="reader" call={call} close={()=>setHistory(false)} reopen={async id=>{
+      if (!await allowed()) return false;
+      const next=await call('reopen',{id}); if (next) reset(next); return !!next;
+    }}/>}
     {text && <Modal title="文本批注" onClose={() => setText(null)}>
       <form onSubmit={e => {
         e.preventDefault();

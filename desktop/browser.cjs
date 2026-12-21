@@ -43,6 +43,11 @@ class Browser {
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT);`);
     this.settings = { engine: 'Bing', custom: '', home: '', zoom: 100,
       ...Object.fromEntries(this.db.prepare('SELECT name,value FROM settings').all().map(row => [row.name, row.value])) };
+    delete this.settings.ai_read;
+    delete this.settings.ai_control;
+    const preference = key => this.db.prepare('SELECT value FROM settings WHERE name=?').get(key)?.value==='on';
+    this.control.read = preference('ai_read');
+    if (preference('ai_control')) this.control.state='running';
     this.download = (event, item, sender) => {
       if (![...this.tabs.values()].some(tab => tab.view.webContents === sender) || !safeURL(item.getURL())) {
         event.preventDefault(); return;
@@ -109,11 +114,7 @@ class Browser {
     });
     const visited = url => {
       if (!active() || !safeURL(url)) return;
-      if (tab.url && this.id === id) {
-        if (new URL(tab.url).origin !== new URL(url).origin) this.control.change('stop');
-        // Same-origin user navigation invalidates any queued action.
-        else if (!this.control.runId) this.control.generation++;
-      }
+      if (this.id === id) this.resetGrant();
       tab.error = null; tab.url = url;
       wc.setZoomFactor(Number(this.settings.zoom) / 100);
       this.db.prepare("INSERT INTO links(kind,url,title,created) VALUES('history',?,?,?)").run(url, wc.getTitle().slice(0, 256), Date.now());
@@ -138,9 +139,8 @@ class Browser {
     this.layout(); this.publish();
   }
 
-  resetGrant(fromAgent) {
-    if (fromAgent) { this.control.generation++; this.control.read = false; this.control.pageBlocked = true; }
-    else this.control.change('stop');
+  resetGrant() {
+    this.control.generation++;
   }
 
   navigate(tab, url, fromAgent = false) {
@@ -163,6 +163,10 @@ class Browser {
     switch (action) {
       case 'chrome_list': return tabs();
       case 'chrome_new': this.create('', true); break;
+      case 'chrome_close':
+        if (!next) throw new Error('标签页已关闭。');
+        if (this.tabs.size < 2) throw new Error('最后一个标签请由用户关闭。');
+        this.close(next.id); break;
       case 'chrome_switch':
         if (!next) throw new Error('标签页已关闭。');
         this.resetGrant(true); this.id = next.id; break;
@@ -223,7 +227,7 @@ class Browser {
     const tab = this.tabs.get(id);
     if (!tab) return;
     if (tab.url) this.closed = [...this.closed, tab.url].slice(-20);
-    if (id === this.id) this.control.change('stop');
+    if (id === this.id) this.resetGrant();
     this.tabs.delete(id);
     if (this.id === id) this.id = [...this.tabs.keys()].at(-1) ?? null;
     this.layout();
@@ -247,8 +251,16 @@ class Browser {
       case 'new': this.create(); break;
       case 'restore': if (this.closed.length) this.create(this.closed.pop()); break;
       case 'close': this.close(args.id); break;
-      case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.control.change('stop'); this.id = args.id; } break;
-      case 'control': this.control.change(args.command); break;
+      case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.resetGrant(); this.id = args.id; } break;
+      case 'control': {
+        this.control.change(args.command);
+        if (['start','stop','read'].includes(args.command)) {
+          const save=this.db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)');
+          save.run('ai_read',this.control.read?'on':'off');
+          save.run('ai_control',this.control.state==='idle'?'off':'on');
+        }
+        break;
+      }
       case 'go': {
         const url = address(args.text, engines[this.settings.engine] ?? this.settings.custom);
         if (tab) this.navigate(tab, url); else this.create(url);

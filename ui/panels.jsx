@@ -218,7 +218,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
         <label className="check-label"><input type="checkbox" checked={web.control !== 'idle'} disabled={!web.current}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'stop')} />Browser Use · 操作网页</label>
-        <p>可操作浏览器地址栏、搜索和标签页。Agent 切换标签后须重新授权读取；手动切换会停止接管。请在网页内手动登录。</p>
+        <p>可操作地址栏、搜索和标签页。开关跨标签保留；页面变更后需重新观察控件。请在网页内手动登录。</p>
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!web.current} onClick={web.chat}>打开网页对话</button>
           {web.review && <button className="button button--small" onClick={web.review}>共享并总结</button>}

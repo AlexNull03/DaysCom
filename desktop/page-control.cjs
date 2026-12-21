@@ -60,27 +60,31 @@ class PageControl {
     this.read = false;
     this.generation = 0;
     this.chromeGeneration = 0;
-    this.pageBlocked = false;
     this.runId = null;
     this.task = null;
+    this.viewed = new Map();
   }
 
   change(command) {
     const active = ['running','shared'].includes(this.state);
     if (command === 'read') this.read = !this.read;
-    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; this.pageBlocked = false; }
-    else if (command === 'start' && this.state === 'idle') { this.state = 'running'; this.pageBlocked = false; }
+    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; }
+    else if (command === 'start' && this.state === 'idle') this.state = 'running';
     else if (command === 'pause' && active) this.state = 'paused';
     else if (command === 'resume' && this.state === 'paused') this.state = 'running';
     else if (command === 'shared' && active) this.state = 'shared';
     else throw new Error('当前状态无法执行该操作。');
-    if (['read','start','stop'].includes(command)) this.generation++;
-    if (['start','stop'].includes(command)) this.chromeGeneration++;
+    if (['read','start','stop'].includes(command)) {
+      this.generation++;
+      this.chromeGeneration++;
+      this.viewed.clear();
+    }
     if (command === 'resume') { this.task?.resolve(); this.task = null; }
     if (command === 'stop') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
   }
 
   finish(runId) {
+    this.viewed.delete(runId);
     if (this.runId !== runId) return;
     this.runId = null;
     if (this.state === 'paused') this.state = 'running';
@@ -91,11 +95,11 @@ class PageControl {
 
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
-    if (!tab || this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
+    if (this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
     const chrome = ['running','shared'].includes(this.state);
-    return { id: tab.id, generation: this.generation, origin: tab.url ? new URL(tab.url).origin : null,
-      read: Boolean(tab.url && !tab.error && (this.read || chrome && !this.pageBlocked)),
-      write: Boolean(tab.url && !tab.error && chrome && !this.pageBlocked),
+    return { id: tab?.id, generation: this.generation, origin: tab?.url ? new URL(tab.url).origin : null,
+      read: Boolean(tab?.url && !tab.error && (this.read || chrome)),
+      write: Boolean(tab?.url && !tab.error && chrome),
       chrome, chromeGeneration: this.chromeGeneration };
   }
 
@@ -131,19 +135,37 @@ class PageControl {
       this.browser.publish();
       return this.browser.chrome(request.args, () => check() && this.runId === request.run_id);
     }
-    if (Date.now() - started > 105000 || !this.browser.view || !tab || !current || current.id !== approved.id || current.origin !== approved.origin ||
-        current.generation !== approved.generation || this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('当前网页未显示或授权已变化。');
+    if (Date.now() - started > 105000 || !this.browser.view || !tab || !current ||
+        current.chromeGeneration !== approved.chromeGeneration || this.browser.window.isMinimized() || !this.browser.window.isVisible()) {
+      throw new Error('网页未显示，或用户已关闭／更改共享授权。');
+    }
     const args = request.args;
-    if (!['observe','scroll','click','input','select'].includes(args.action)) throw new Error('未知操作。');
-    if (args.action === 'observe' ? !current.read : !current.write) throw new Error('请检查网页读取和操作权限。');
+    if (!['observe','scroll','click','input','select','game_key'].includes(args.action)) throw new Error('未知操作。');
+    if (args.action === 'observe' ? !(approved.read || approved.chrome) || !current.read : !approved.chrome || !current.write) throw new Error('请检查网页读取和操作权限。');
+    if (args.action !== 'observe' && this.viewed.get(request.run_id)!==current.generation) throw new Error('标签或页面已变，请先用 observe 重新观察，再操作。');
     const wc = tab.view.webContents;
     if (wc.isLoading() || wc.getURL() !== tab.url) throw new Error('请等待网页加载完成。');
     this.runId = request.run_id;
     this.browser.publish();
+    if (args.action==='game_key') {
+      if (this.state!=='shared' || !['Up','Down','Left','Right','Space'].includes(args.value)) {
+        throw new Error('共同使用中才可发送单个方向键或空格。');
+      }
+      const target=await wc.executeJavaScriptInIsolatedWorld(999,[{code:`Boolean(document.activeElement?.matches('canvas') &&
+        !document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]'))`}]);
+      if (!target || this.state!=='shared' || this.grant()?.generation!==current.generation ||
+          this.runId!==request.run_id || !this.browser.view) throw new Error('请先手动聚焦当前网页的游戏画布。');
+      wc.sendInputEvent({type:'keyDown',keyCode:args.value});
+      wc.sendInputEvent({type:'keyUp',keyCode:args.value});
+      return {action:args.action,key:args.value};
+    }
     const code = `(${interact.toString()})(${JSON.stringify(args)})`;
     const result = await wc.executeJavaScriptInIsolatedWorld(999, [{ code }]);
     if (result.error) throw new Error(result.error);
-    if (args.action === 'observe' && this.grant()?.generation !== approved.generation) throw new Error('已停止读取。');
+    if (args.action === 'observe') {
+      if (this.grant()?.generation !== current.generation) throw new Error('读取中页面已变，请重新观察。');
+      this.viewed.set(request.run_id,current.generation);
+    }
     return result;
   }
 
@@ -169,6 +191,15 @@ class PageControl {
       : (await wc.capturePage()).toPNG();
     if (wc!==check() || wc.getURL()!==url || !bytes.length || bytes.length>16*1024*1024) throw new Error('网页捕获失败。');
     return bytes;
+  }
+
+  captureGrant(approved, runId) {
+    const current=this.grant();
+    if (!current?.read || approved.chromeGeneration!==current.chromeGeneration ||
+        current.generation!==approved.generation && this.viewed.get(runId)!==current.generation) {
+      throw new Error('网页已变化，请重新观察后再提取。');
+    }
+    return current;
   }
 }
 module.exports = { PageControl };

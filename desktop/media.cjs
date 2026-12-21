@@ -155,8 +155,8 @@ class VideoSource {
     const item = this.get(id, epoch);
     if (kind !== 'frame' && kind !== 'clip') throw new Error('未知媒体操作。');
     if (!Number.isSafeInteger(start) || start < 0 || start >= item.duration ||
-        (kind === 'clip' && (!Number.isSafeInteger(end) || end <= start || end > item.duration || end - start > 60000))) {
-      throw new Error('起止时间超出视频范围，单个片段最多 60 秒。');
+        (kind === 'clip' && (!Number.isSafeInteger(end) || end <= start || end > item.duration))) {
+      throw new Error('起止时间超出视频范围。');
     }
     const quiet = new AbortController();
     this.job = quiet;
