@@ -144,7 +144,7 @@ function Preview({text}) {
   return <div className="prose"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{img:({alt}) => <span>{alt}</span>,a:({children}) => <span>{children}</span>}}>{text}</Markdown></div>;
 }
 
-export function Diary({call,epoch}) {
+export function Diary({call,epoch,onActivity}) {
   const [day,select] = useState(today), [query,search] = useState(''), [author,filter] = useState('');
   const [draft,setDraft] = useState(null), [versions,history] = useState(null), [preview,toggle] = useState(false);
   const [data,error,problem] = useLoad('diary',call,{day,query,author},epoch);
@@ -155,7 +155,7 @@ export function Diary({call,epoch}) {
     if (saving) return;
     if (remove && !await window.desktop.confirm('删除日记','删除这篇日记和它的历史版本？','删除后无法恢复。')) return;
     save(true);
-    try { await call('diary.change',{...entry,delete:remove}); edit(null); history(null); }
+    try { await call('diary.change',{...entry,delete:remove}); onActivity?.(remove?'删除日记':'保存日记'); edit(null); history(null); }
     catch (e) { if (draft || versions) fail(e.message); else problem(e.message); }
     finally { save(false); }
   }
@@ -164,7 +164,7 @@ export function Diary({call,epoch}) {
     <Dates day={day} select={key => {select(key); search('');}} step={1} title={dateLabel(day)}/>
     <nav className="diary-week">{weekdays.map((label,i) => {
       const key = shift(monday(day),i);
-      return <button aria-label={key} aria-pressed={key === day} key={key} onClick={() => { select(key);search(''); }}><small>周{label}</small><strong>{Number(key.slice(-2))}</strong><i className={data?.days.includes(key)?'has-entry':''}/></button>;
+      return <button aria-label={key} aria-pressed={key === day} key={key} onClick={() => { select(key);search('');onActivity?.('切换日期'); }}><small>周{label}</small><strong>{Number(key.slice(-2))}</strong><i className={data?.days.includes(key)?'has-entry':''}/></button>;
     })}</nav>
     <div className="date-actions"><input aria-label="搜索日记" placeholder="跨日期搜索正文或标签" value={query} onChange={e => search(e.target.value)} />
       <select aria-label="日记作者" value={author} onChange={e => filter(e.target.value)}><option value="">全部作者</option><option value="user">我</option><option value="ai">AI</option></select></div>

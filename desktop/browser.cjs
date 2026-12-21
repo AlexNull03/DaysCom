@@ -68,7 +68,7 @@ class Browser {
   }
 
   snapshot() {
-    return { current: this.id, control: this.control.state, read: this.control.read,
+    return { current: this.id, control: this.control.state, read: this.control.read, pageReadable:Boolean(this.control.grant()?.read),
       aiActive: Boolean(this.control.runId), settings: this.settings,
       tabs: [...this.tabs.values()].map(({ id, view, error, url }) => {
         const wc = view.webContents;
@@ -80,7 +80,7 @@ class Browser {
     };
   }
 
-  create(url = '') {
+  create(url = '', fromAgent = false) {
     if (this.tabs.size >= 24) throw new Error('标签页已达到 24 个，请关闭一部分。');
     const id = randomUUID();
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, nodeIntegration: false,
@@ -132,18 +132,76 @@ class Browser {
       this.window.webContents.focus();
       this.window.webContents.send('dayscom:event', { event: 'browser.shortcut', key: input.key.toLowerCase() });
     });
-    this.control.change('stop');
+    this.resetGrant(fromAgent);
     this.id = id;
-    if (url) this.navigate(tab, url);
+    if (url) this.navigate(tab, url, fromAgent);
     this.layout(); this.publish();
   }
 
-  navigate(tab, url) {
+  resetGrant(fromAgent) {
+    if (fromAgent) { this.control.generation++; this.control.read = false; this.control.pageBlocked = true; }
+    else this.control.change('stop');
+  }
+
+  navigate(tab, url, fromAgent = false) {
     if (!safeURL(url)) throw new Error('网址格式无效。');
-    this.control.change('stop');
+    this.resetGrant(fromAgent);
     tab.url = url; tab.error = null;
     tab.view.webContents.loadURL(url).catch(() => {});
     this.layout();
+  }
+
+  async chrome({ action, target, value }, check) {
+    const tab = this.tabs.get(this.id);
+    const wc = tab?.view.webContents;
+    const next = this.tabs.get(target);
+    const tabs = () => ({ current: this.id, tabs: [...this.tabs.values()].map(item => ({
+      id: item.id, title: item.view.webContents.getTitle().slice(0,120) || '新标签页',
+      origin: item.url ? new URL(item.url).origin : null,
+    })) });
+    if (!check()) throw new Error('浏览器操作已停止。');
+    switch (action) {
+      case 'chrome_list': return tabs();
+      case 'chrome_new': this.create('', true); break;
+      case 'chrome_switch':
+        if (!next) throw new Error('标签页已关闭。');
+        this.resetGrant(true); this.id = next.id; break;
+      case 'chrome_move': {
+        if (!next || !/^\d{1,2}$/.test(value)) throw new Error('请提供标签编号及目标顺序。');
+        const order=[...this.tabs.keys()].filter(id=>id!==target);
+        const position=Number(value)-1;
+        if (position < 0 || position > order.length) throw new Error('目标顺序超出标签范围。');
+        order.splice(position,0,target);
+        this.tabs=new Map(order.map(id=>[id,this.tabs.get(id)]));
+        break;
+      }
+      case 'chrome_address': {
+        if (!tab) throw new Error('请先创建标签页。');
+        const url=address(value,engines[this.settings.engine] ?? this.settings.custom);
+        if (!safeURL(url)) throw new Error('只允许 HTTP(S) 网页。');
+        const origin=new URL(url).origin;
+        if (!tab.url || new URL(tab.url).origin!==origin) {
+          const permitted=await dialog.showMessageBox(this.window,{type:'question', buttons:['取消','访问'],
+            defaultId:0,cancelId:0,message:'Agent 请求通过地址栏访问新站点',detail:origin+'\n'+value.slice(0,500)});
+          if (permitted.response!==1 || !check() || this.tabs.get(this.id)!==tab) throw new Error('已取消或目标已变化。');
+        }
+        this.navigate(tab,url,true);
+        break;
+      }
+      case 'chrome_refresh': if (tab?.url) { this.resetGrant(true); wc.reload(); } break;
+      case 'chrome_back':
+      case 'chrome_forward': {
+        const history=wc?.navigationHistory;
+        const offset=action==='chrome_back' ? -1 : 1;
+        const targetEntry=history?.getEntryAtIndex(history.getActiveIndex()+offset);
+        if (!targetEntry || !tab.url || new URL(targetEntry.url).origin!==new URL(tab.url).origin) {
+          throw new Error('只能在当前站点内前进或后退。');
+        }
+        this.resetGrant(true); history.goToOffset(offset); break;
+      }
+      default: throw new Error('未知浏览器控件操作。');
+    }
+    this.layout(); this.publish(); return tabs();
   }
 
   layout() {

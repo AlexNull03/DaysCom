@@ -92,7 +92,7 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
   </div>;
 }
 
-export default function Reader({ shown, epoch, allowOpen, guard, reference, onResource, openServices }) {
+export default function Reader({ shown, epoch, allowOpen, guard, reference, onResource, onActivity, openServices }) {
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     const refresh = event => { if (event.detail === 'reader') setRefreshKey(key => key + 1); };
@@ -112,12 +112,15 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
   const [selected, select] = useState('');
   const dirty = layer !== saved;
   useEffect(() => {
+    if (asset && pdf) onActivity?.({id:asset.id, page, pages:pdf.numPages});
+  }, [asset, pdf, page]);
+  useEffect(() => {
     reference.current = async () => {
       if (!pdf || !asset) throw new Error('请先打开可读的文档。');
       const current = await pdf.getPage(page);
       const content = await current.getTextContent();
       const recognized=layer.find(item=>item.type==='ocr' && item.page===page);
-      return { id:asset.id, page, text:(recognized?recognized.words.map(word=>word.text).join(' '):content.items.map(item=>item.str).join(' ')).slice(0,12000),
+      return { id:asset.id, page, pages:pdf.numPages, text:(recognized?recognized.words.map(word=>word.text).join(' '):content.items.map(item=>item.str).join(' ')).slice(0,12000),
         annotations:layer.filter(m=>m.page===page && m.type!=='ocr').slice(0,100).map(({src,...item}) => item.type==='ink' ? {type:'ink',color:item.color,points:item.points.slice(0,3)} : item) };
     };
     return () => { reference.current = null; };

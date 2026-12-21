@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const { stat, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -7,6 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { Bridge } = require('./bridge.cjs');
 const { FORMATS, VideoSource } = require('./media.cjs');
 const { Reader } = require('./reader.cjs');
+const evidence = require('./evidence.cjs');
 
 const root = path.join(__dirname, '..');
 const index = path.join(root, 'dist', 'index.html');
@@ -33,7 +34,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'dayscom-media', privileges: { s
 if (process.env.DAYSCOM_DATA_DIR) app.setPath('userData', path.resolve(process.env.DAYSCOM_DATA_DIR));
 
 const methods = new Set([
-  'proactive.list', 'proactive.tick', 'proactive.set',
+  'proactive.list', 'proactive.tick', 'proactive.set', 'scene.update', 'scene.scan',
   'extensions.list','extensions.save',
   'memory.sources', 'memory.commit', 'memory.list', 'memory.edit',
   'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
@@ -57,7 +58,10 @@ function notify(value) {
     activeMedia.add(value.trace);
     prepareMedia(value).then(async data => {
       if (!activeMedia.has(value.trace)) return;
-      await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
+      if (data && value.retain && value.epoch === profileEpoch && profileId) {
+        data.evidence=await evidence.keep(profileRoot(),profileId,value.conversation,data.path);
+      }
+      if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
     }).catch(() => owner.send('media.complete', {
       trace: value.trace, error: '媒体已更换、未授权或超出此接口的大小限制。请缩短片段后重试。',
     }, value.epoch).catch(() => {}));
@@ -81,19 +85,43 @@ function notify(value) {
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
 }
 
-async function prepareMedia({ trace, epoch, source, id, start, end }) {
+const profileRoot = () => path.join(app.getPath('userData'),'profiles-v1');
+
+async function prepareMedia({ trace, epoch, source, id, start, end, format, grant }) {
   if (epoch !== profileEpoch) throw new Error('Profile changed');
+  if (source === 'browser') {
+    if (!['pdf','png'].includes(format) || !browser || !grant) throw new Error('浏览器未授权。');
+    const owner=browser;
+    const sample=await owner.control.capture(grant,format);
+    const folder=await mkdtemp(path.join(tmpdir(),'dayscom-agent-web-'));
+    try {
+      const file=path.join(folder,'page.'+format);
+      await writeFile(file,sample,{flag:'wx'});
+      if (!activeMedia.has(trace) || browser!==owner || epoch!==profileEpoch ||
+          owner.control.grant()?.generation!==grant.generation) throw new Error('网页已变更。');
+      mediaFiles.set(trace,folder);
+      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图')};
+    } catch (error) {
+      await rm(folder,{recursive:true,force:true}).catch(()=>{});
+      throw error;
+    }
+  }
   const item = source === 'video' ? video.get(id, epoch) : reader.get(id, epoch);
   if (source === 'reader') {
     const sample = await reader.snapshot(item);
     if (sample.length > 16 * 1024 * 1024) throw new Error('PDF too large');
     const folder = await mkdtemp(path.join(tmpdir(), 'dayscom-agent-pdf-'));
     try {
-      const file = path.join(folder, 'document.pdf');
+      let file = path.join(folder, 'document.pdf');
       await writeFile(file, sample, { flag: 'wx' });
+      if (start!==null && start!==undefined) {
+        const output=path.join(folder,'pages.pdf');
+        await reader.pageRange(file,output,start,end);
+        file=output;
+      }
       if (!activeMedia.has(trace) || epoch !== profileEpoch || reader.get(id, epoch) !== item) throw new Error('Document changed');
       mediaFiles.set(trace, folder);
-      return { path: file, name: item.name };
+      return { path: file, name: item.name, ...(start>0?{first_page:start,last_page:end}:{}) };
     } catch (error) {
       await rm(folder, { recursive: true, force: true }).catch(() => {});
       throw error;
@@ -106,12 +134,13 @@ async function prepareMedia({ trace, epoch, source, id, start, end }) {
       if (!activeMedia.has(trace)) { await rm(folder, { recursive: true, force: true }); return null; }
       // FFmpeg may still have a handle during cancellation.
       try {
-        const destination = path.join(folder, 'clip.mp4');
-        const info = await video.export({ id, kind: 'clip', start, end }, epoch, destination);
+        const frame=format==='png';
+        const destination = path.join(folder, frame?'frame.png':'clip.mp4');
+        const info = await video.export({ id, kind: frame?'frame':'clip', start, end }, epoch, destination);
         if (!activeMedia.has(trace) || video.grant !== id || epoch !== profileEpoch ||
             (await stat(destination)).size > 16 * 1024 * 1024) throw new Error('Clip unavailable');
         mediaFiles.set(trace, folder);
-        return { path: destination, name: 'clip.mp4', start_ms: start, end_ms: start + info.duration };
+        return { path: destination, name: item.name, start_ms: start, end_ms: start + (info.duration || 0) };
       } catch (error) {
         await rm(folder, { recursive: true, force: true }).catch(() => {});
         throw error;
@@ -152,6 +181,18 @@ function updateFloatingChat(data) {
     child.loadFile(index, { query: { floating: '1' } }).catch(() => child.destroy());
   } else {
     floatingChat.webContents.send('dayscom:floating-state', floatingState);
+  }
+}
+
+async function openEvidence(conversation, key) {
+  try {
+    const profile=profileId;
+    const file=await evidence.lookup(profileRoot(),profile,conversation,key);
+    if (profile!==profileId) throw new Error();
+    const error=await shell.openPath(file);
+    return {ok:!error, message:error?'无法打开本地素材，请检查系统默认应用。':''};
+  } catch {
+    return {ok:false,message:'素材已失效或不属于当前会话。'};
   }
 }
 
@@ -229,11 +270,16 @@ if (!app.requestSingleInstanceLock()) {
       if (!floatingChat || event.sender !== floatingChat.webContents ||
           event.senderFrame !== floatingChat.webContents.mainFrame || event.senderFrame.url !== trustedUrl + '?floating=1') return null;
       if (action === 'state') return floatingState;
+      if (action === 'evidence' && floatingState) return openEvidence(floatingState.conversationId,data);
       if (['draft','send','stop','main','close','online'].includes(action) && floatingState) {
         notify({ event: 'floating.action', epoch: profileEpoch, action,
           body: typeof data === 'string' ? data.slice(0, 20000) : undefined, conversation_id: floatingState.conversationId });
       }
       return null;
+    });
+    ipcMain.handle('dayscom:evidence', (event, conversation, key) => {
+      verify(event);
+      return openEvidence(conversation,key);
     });
     ipcMain.handle('dayscom:window', (event, action) => {
       verify(event);
@@ -255,10 +301,31 @@ if (!app.requestSingleInstanceLock()) {
         return { ok: false, error: { message: '正在清理当前用户，请稍候。' } };
       }
       if (method === 'hello' && (!bridge || bridge.closed)) return connect();
-      if (method === 'chat.send' || method === 'chat.retry') {
+      if (method === 'scene.update' && !params.clear) {
+        if (params.kind === 'video') {
+          const snapshot = video.snapshot(params.event, epoch);
+          if (!snapshot) return { ok:true, data:false };
+          params = { ...params, event:snapshot };
+        } else if (params.kind === 'reader') {
+          params = { ...params, event:{ ...params.event, name:reader.get(params.event.id,epoch).name } };
+        } else if (params.kind === 'browser') {
+          const tab=browser?.tabs.get(browser.id);
+          if (!tab || !browser.control.grant()?.read || tab.view.webContents.isLoading()) return {ok:true,data:false};
+          params = { ...params, event:{title:tab.view.webContents.getTitle()} };
+        }
+      }
+      if (method==='proactive.tick' && params.observations && epoch===profileEpoch) {
+        const reported=params.observations;
+        const observations={};
+        try { if (reported.video) observations.video=video.snapshot(reported.video,epoch); } catch {}
+        try { if (reported.reader) observations.reader={...reported.reader,name:reader.get(reported.reader.id,epoch).name}; } catch {}
+        if (reported.browser && browser?.view) observations.browser=browser.control.grant();
+        params={...params,observations};
+      }
+      if (method === 'chat.send' || method === 'chat.retry' || method==='scene.scan') {
         const context = params.video ? video.snapshot(params.video, epoch) : null;
         const reading = params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
-        const web = params.web && browser?.view ? browser.control.grant() : null;
+        const web = params.web && browser?.bounds ? browser.control.grant() : null;
         return bridge.send(method, { ...params, video: context, web, reading }, epoch);
       }
       const deletingActive = method === 'profile.delete' && params.id === profileId && epoch === profileEpoch && params.confirmed === true;
@@ -281,6 +348,9 @@ if (!app.requestSingleInstanceLock()) {
         profileId = result.data.profile;
         browser?.dispose();
         browser = null;
+      }
+      if (method==='conversation.delete' && result.ok && epoch===profileEpoch) {
+        await evidence.discard(profileRoot(),profileId,params.id).catch(()=>{});
       }
       if (method === 'profile.delete' && result.ok) {
         const partition = session.fromPartition(`persist:dayscom-web-${result.data.deleted}`);

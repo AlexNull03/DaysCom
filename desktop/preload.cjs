@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('desktop', {
   windowAction: action => ipcRenderer.invoke('dayscom:window', action),
   closeReady: (ready) => ipcRenderer.invoke('dayscom:close-ready', ready),
   floatingChat: data => ipcRenderer.invoke('dayscom:floating', 'update', data),
+  evidence: (id,key) => ipcRenderer.invoke('dayscom:evidence',id,key),
   video: (operation, params, epoch) => ipcRenderer.invoke('dayscom:video', operation, params, epoch),
   reader: (operation, params, epoch) => ipcRenderer.invoke('dayscom:reader', operation, params, epoch),
   subscribe: (listener) => {

@@ -18,9 +18,9 @@ import { areas, Approval, Audit, Profiles, RightPanel, Sidebar, Workspace } from
 import { VideoChat, VideoPlayer } from './video';
 const Reader = lazy(() => import('./reader'));
 
-const blank = { epoch: 0, profile: null, profiles: [], providers: [], models: [], templates: [], conversations: [], runs: [] };
+const blank = { epoch: 0, profile: null, profiles: [], providers: [], models: [], templates: [], conversations: [], runs: [], rights:{} };
 
-function Message({ row, retry }) {
+function Message({ row, retry, conversation }) {
   const [copied, setCopied] = useState(false);
   const mine = row.role === 'user';
   return <article className={`message ${mine ? 'message--user' : ''}`} aria-label={mine ? '你' : 'DaysCom'}>
@@ -30,7 +30,7 @@ function Message({ row, retry }) {
     <div className="message-content">
       <div className="message-meta"><strong>{mine ? '你' : 'DaysCom'}</strong>
         {row.created && <time dateTime={row.created}>{shortDate(row.created)}</time>}</div>
-      <MessageBody row={row} />
+      <MessageBody row={row} conversation={conversation} />
       {row.status === 'streaming' && <span className="streaming" role="status">正在回复<span>…</span></span>}
       {['failed', 'cancelled', 'interrupted'].includes(row.status) && <div className="message-problem">
         <CircleAlert size={15} /><span>{row.error?.message ?? (row.status === 'cancelled' ? '已停止回复' : '上次回复中断')}</span>
@@ -94,6 +94,7 @@ export default function App() {
   const [sceneChat, setSceneChat] = useState('');
   const [web, setWeb] = useState(null);
   const [webBinding, setWebBinding] = useState('');
+  const [readerActivity, setReaderActivity] = useState(null);
   const [webChat, setWebChat] = useState(false);
   const floatingAction = useRef(null);
   const [nativeOverlay,setNativeOverlay] = useState(false);
@@ -491,6 +492,25 @@ export default function App() {
     else attachVideo(videoBinding).catch(display);
   }
 
+  async function reviewScene(source,id) {
+    if (!id || !configured) { if (!configured) showModelSettings(); return; }
+    if (!await window.desktop.confirm('共享并总结', '让对应子智能体了解当前内容？',
+      '会发送当前会话资料与获准的场景内容给已配置模型，可能产生费用。发送原始文件或请求外部搜索时仍会确认。')) return;
+    const payload={source,id,model_id:model.id,effort:model.effort,mode:'ask',online};
+    if (source==='reader') {
+      await call('planner.permission',{key:'reader.read',enabled:true});
+      payload.reading=await readerReference.current?.();
+    } else if (source==='video') {
+      await changeVideoPermission(true);
+      payload.video={id:video.id,time_ms:Math.round((player.current?.currentTime || 0)*1000)};
+    } else {
+      if (!web.read) await webControl('read');
+      payload.web=true;
+    }
+    await call('scene.scan',payload,state.epoch);
+    await Promise.all([refresh(),reloadChat(id)]);
+  }
+
   async function olderMessages() {
     const id = R.current;
     if (R.loading || !before) return;
@@ -555,13 +575,67 @@ export default function App() {
 
   const contexts = { ...bindings, chat:current, video:videoBinding, browser:webBinding };
   const contextKey = JSON.stringify(contexts);
+  const webTab = web?.tabs?.find(item=>item.id===web.current);
+  const webReading = Boolean(webTab?.url && web.pageReadable);
+  function reportActivity(kind, id, event) {
+    if (!id || !user || connection!=='ready') return;
+    return call('scene.update',{kind,id,event},state.epoch).catch(()=>{});
+  }
+  useEffect(() => {
+    if (readerActivity?.id===book && state.rights['reader.read']) reportActivity('reader',bindings.reader,readerActivity);
+  }, [readerActivity,book,state.rights['reader.read'],bindings.reader,state.epoch]);
+  useEffect(() => {
+    if (webReading && !webTab?.loading && area==='browser') reportActivity('browser',webBinding,{});
+  }, [area,webReading,webBinding,webTab?.id,webTab?.url,webTab?.title,webTab?.loading,state.epoch]);
+  useEffect(() => {
+    if (!video || !videoReading || !videoBinding) return;
+    let last;
+    const send = () => {
+      const p = player.current;
+      if (!p || !Number.isFinite(p.currentTime)) return;
+      const time_ms=Math.round(p.currentTime*1000);
+      if (last===undefined || Math.abs(time_ms-last)>=1500) {
+        last=time_ms; reportActivity('video',videoBinding,{id:video.id,time_ms});
+      }
+    };
+    const p = player.current;
+    p?.addEventListener('seeked',send);
+    send();
+    const timer=setInterval(send,15000);
+    return () => { p?.removeEventListener('seeked',send); clearInterval(timer); };
+  }, [video?.id,videoReading,videoBinding,state.epoch]);
+  useEffect(() => {
+    if (area==='diary' && state.rights['diary.read']) reportActivity('diary',bindings.diary,{action:'打开日记'});
+  }, [area,bindings.diary,state.rights['diary.read'],state.epoch]);
+  useEffect(() => () => {
+    if (bindings.reader) call('scene.update',{kind:'reader',id:bindings.reader,clear:true},state.epoch).catch(()=>{});
+  }, [bindings.reader,state.rights['reader.read'],state.epoch]);
+  useEffect(() => () => {
+    if (videoBinding) call('scene.update',{kind:'video',id:videoBinding,clear:true},state.epoch).catch(()=>{});
+  }, [videoBinding,videoReading,state.epoch]);
+  useEffect(() => () => {
+    if (webBinding) call('scene.update',{kind:'browser',id:webBinding,clear:true},state.epoch).catch(()=>{});
+  }, [webBinding,webReading,state.epoch]);
+  useEffect(() => () => {
+    if (bindings.diary) call('scene.update',{kind:'diary',id:bindings.diary,clear:true},state.epoch).catch(()=>{});
+  }, [bindings.diary,state.rights['diary.read'],state.epoch]);
   useEffect(() => {
     if (!user || switching || connection !== 'ready') return;
-    const tick = trigger => call('proactive.tick',{contexts:JSON.parse(contextKey),trigger},state.epoch).catch(display);
+    let disposed=false;
+    const tick = async trigger => {
+      const observations={browser:area==='browser' && webReading};
+      if (video && videoReading && videoBinding && player.current) observations.video={
+        id:video.id,time_ms:Math.round(player.current.currentTime*1000),
+      };
+      if (bindings.reader && state.rights['reader.read'] && readerReference.current) {
+        try { observations.reader=await readerReference.current(); } catch {}
+      }
+      if (!disposed) call('proactive.tick',{contexts:JSON.parse(contextKey),trigger,observations},state.epoch).catch(display);
+    };
     tick(area==='diary');
-    const timer=setInterval(()=>tick(false),30000);
-    return ()=>clearInterval(timer);
-  },[state.epoch,connection,contextKey,area,switching]);
+    const timer=setInterval(()=>tick(false),15000);
+    return ()=>{disposed=true;clearInterval(timer);};
+  },[state.epoch,connection,contextKey,area,switching,video?.id,videoReading,webReading,state.rights['reader.read']]);
   const approval = approvals[0];
   const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
   const usage = [...rows].reverse().find(row => row.usage)?.usage;
@@ -599,13 +673,14 @@ export default function App() {
         : area === 'home' ? <Home open={openArea} user={user} users={showUsers} settings={showSettings} />
         : area === 'browser' ? (user ? null : <EmptyChat openUsers={showUsers} />)
         : area === 'calendar' ? (user ? <Calendar key={state.epoch} call={call} epoch={state.epoch}/> : <EmptyChat openUsers={showUsers}/>)
-        : area === 'diary' ? (user ? <Diary key={state.epoch} call={call} epoch={state.epoch}/> : <EmptyChat openUsers={showUsers}/>)
+        : area === 'diary' ? (user ? <Diary key={state.epoch} call={call} epoch={state.epoch}
+            onActivity={action=>reportActivity('diary',bindings.diary,{action})}/> : <EmptyChat openUsers={showUsers}/>)
         : area === 'video' || area === 'reader' ? null
         : <>
           <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
             {rows.length ? <div className="transcript">
               {before && <button className="button earlier" onClick={direct(olderMessages)}>加载更早消息</button>}
-              {rows.map(row => <Message key={row.id} row={row} retry={row.id === latest?.id && row.run_id && !activeRun
+              {rows.map(row => <Message key={row.id} row={row} conversation={current} retry={row.id === latest?.id && row.run_id && !activeRun
                 ? () => submit({ mode: 'ask', online: false }, row.run_id) : null} />)}
             </div> : <EmptyChat user={user} configured={configured} openUsers={showUsers} openSettings={showSettings}
               suggest={direct(async text => {
@@ -633,7 +708,7 @@ export default function App() {
       {connection === 'ready' && !switching && (readerUsed || area === 'reader') &&
         <Suspense fallback={area === 'reader' ? <p className="unavailable" role="status">正在打开阅读器…</p> : null}>
           <Reader key={`reader/${state.profile ?? 'empty'}`} shown={area === 'reader'}
-            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference} openServices={showServices}
+            epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference} openServices={showServices} onActivity={setReaderActivity}
             onResource={id=>{setBook(id);setBindings(old=>({...old,reader:null}));setSceneChat('');}} />
         </Suspense>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
@@ -659,13 +734,16 @@ export default function App() {
       scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
         detach:()=>{setBindings(old => ({...old,[area]:null}));setSceneChat('');},
-        permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();})} : null}
+        permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();}),
+        review:bindings.reader && area==='reader' ? direct(()=>reviewScene('reader',bindings.reader)) : null} : null}
       web={area === 'browser' && web ? { ...web, bound: state.conversations.find(c => c.id === webBinding),
         change: direct(webControl), select: () => setModal('web-binding'),
         chat: direct(() => webBinding ? attachWeb(webBinding) : setModal('web-binding')),
+        review:webBinding && webTab?.url ? direct(()=>reviewScene('browser',webBinding)) : null,
         detach: direct(async () => { await webControl('stop'); setWebBinding(''); setWebChat(false); }) } : null}
       video={area === 'video' ? { asset: video, bound: state.conversations.find(item => item.id === videoBinding),
         reading: videoReading, changeReading: direct(changeVideoPermission), chat: openVideoChat,
+        review:videoBinding && video ? direct(()=>reviewScene('video',videoBinding)) : null,
         select: () => setModal('video-binding'), detach: direct(async () => {
           await changeVideoPermission(false);
           setVideoBinding('');

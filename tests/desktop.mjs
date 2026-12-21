@@ -62,6 +62,17 @@ const mock = createServer(async (req, res) => {
       model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:'已分析测试视频。'}}] }));
     return;
   }
+  if (!payload.stream && prompt.includes('读当前页测试素材')) {
+    const reply=payload.messages.findLast(m=>m.role==='tool');
+    const message=reply ? {role:'assistant',content:JSON.parse(reply.content).ok?'已提取第 2 页':'不可读取'} :
+      {role:'assistant',content:null,tool_calls:[{id:'reader-pdf',type:'function',function:{
+        name:'scene_capture',arguments:JSON.stringify({source:'reader',format:'pdf',start:2,end:2,question:''}),
+      }}]};
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({id:'delegate-fixture',object:'chat.completion',created:1700000000,model:payload.model,
+      choices:[{index:0,finish_reason:reply?'stop':'tool_calls',message}]}));
+    return;
+  }
   if (prompt.includes('模拟限流')) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'fixture rate limit', type: 'fixture' } }));
@@ -77,6 +88,27 @@ const mock = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
   };
   event({ role: 'assistant' });
+  if (prompt.includes('总结刚刚授权共享的场景')) {
+    if (!payload.messages.some(m=>m.role==='tool')) {
+      assert.equal(payload.tool_choice.function.name,'document_companion');
+      event({tool_calls:[{index:0,id:'reader-delegate',type:'function',function:{
+        name:'document_companion',arguments:JSON.stringify({input:'读当前页测试素材'}),
+      }}]}); event({},'tool_calls'); end(); return;
+    }
+    event({content:payload.messages.findLast(m=>m.role==='tool').content.includes('已提取第 2 页')?
+      '共享总结已完成。':'共享总结没有素材。'});
+    event({},'stop'); end(); return;
+  }
+  if (prompt.includes('读当前页测试素材')) {
+    const reply=payload.messages.findLast(m=>m.role==='tool');
+    if (!reply) {
+      event({tool_calls:[{index:0,id:'reader-pdf',type:'function',function:{
+        name:'scene_capture',arguments:JSON.stringify({source:'reader',format:'pdf',start:2,end:2,question:''}),
+      }}]}); event({},'tool_calls'); end(); return;
+    }
+    event({content:JSON.parse(reply.content).ok?'已提取第 2 页':'不可读取'});
+    event({},'stop'); end(); return;
+  }
   if (prompt.includes('申请写入') && !payload.messages.some(m => m.role === 'tool')) {
     event({ tool_calls: [{
       index: 0, id: 'testcall', type: 'function',
@@ -111,6 +143,33 @@ const mock = createServer(async (req, res) => {
       event({},'tool_calls'); end(); return;
     }
     event({ content:JSON.parse(actions[1].content).ok ? '网页普通操作完成。' : '网页操作被阻止。' });
+    event({},'stop'); end(); return;
+  }
+  if (prompt.includes('浏览器标签操作')) {
+    const chain=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const actions=['chrome_list','chrome_new','chrome_address','chrome_move','chrome_switch'];
+    const phase=chain.length;
+    if (phase<actions.length && chain.every(r=>r.ok)) {
+      const target=phase===3 ? chain[1].data.current : phase===4 ? chain[0].data.current : '';
+      const value=phase===2 ? new URL('/example',base).href : phase===3 ? '1' : '';
+      event({tool_calls:[{index:0,id:'chrome-'+phase,type:'function',function:{
+        name:'browser_action',arguments:JSON.stringify({action:actions[phase],target,value}),
+      }}]});
+      event({},'tool_calls'); end(); return;
+    }
+    event({content:chain.every(r=>r.ok)?'浏览器标签操作完成。':chain.find(r=>!r.ok).error.code});
+    event({},'stop'); end(); return;
+  }
+  if (prompt.includes('浏览器截图素材')) {
+    const finished=payload.messages.findLast(m=>m.role==='tool');
+    if (!finished) {
+      event({tool_calls:[{index:0,id:'surface-capture',type:'function',function:{
+        name:'scene_capture',arguments:JSON.stringify({source:'browser',format:'png',start:-1,end:-1,question:''}),
+      }}]});
+      event({},'tool_calls'); end(); return;
+    }
+    const reply=JSON.parse(finished.content);
+    event({content:reply.ok?'已保留网页证据。':reply.error.code});
     event({},'stop'); end(); return;
   }
   if (prompt.includes('播放位置')) {
@@ -157,6 +216,7 @@ await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${mock.address().port}/v1`;
 let app;
 let page;
+let failed=false;
 let problems = [];
 const get = (name, exact = true) => page.getByRole('button', { name, exact }).first();
 async function show(text) {
@@ -417,10 +477,19 @@ try {
   await get('打开阅读对话').click();
   await page.getByRole('dialog', { name:'选择阅读会话' }).getByRole('button', {name:'界面和工具联调'}).click();
   assert.equal(await page.locator('.binding-label').innerText(),'阅读');
+  await get('共享并总结').click();
+  await show('提取本地素材');
+  await get('允许本次').click();
+  await show('共享总结已完成。');
+  const pdfCapture = get('查看素材 · PDF · 第 2–2 页');
+  await app.evaluate(({shell})=>{ shell.openPath=async path=>{global.openedEvidence=path;return '';}; });
+  await pdfCapture.click();
+  const evidencePdf=await app.evaluate(()=>global.openedEvidence);
+  assert.equal((await readFile(evidencePdf)).subarray(0,5).toString(),'%PDF-');
   await get('关闭阅读对话').click();
   await get('关闭文档').click();
   await show('阅读文档与图片');
-  assert.equal(await page.locator('.binding-label').count(),0);
+  assert.equal(await page.locator('.sidebar .binding-label').count(),0);
   await app.evaluate(({dialog},file) => { dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]}); },path.join(sandbox,'sample.txt'));
   await get('打开文档').click();
   await page.getByLabel('PDF 第 1 页',{exact:true}).waitFor();
@@ -460,7 +529,7 @@ try {
   await page.getByLabel('AI 阅读界面').click();
   await page.getByLabel('Browser Use · 操作网页').click();
   assert.equal(await get('暂停 AI 使用').count(), 0);
-  const popup = app.windows().find(candidate => candidate.url().endsWith('?floating=1')) ||
+  let popup = app.windows().find(candidate => candidate.url().endsWith('?floating=1')) ||
     await app.waitForEvent('window', { predicate: candidate => candidate !== page });
   await popup.waitForURL(/floating=1/);
   assert.ok(popup);
@@ -489,8 +558,29 @@ try {
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
   await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
+  await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器截图素材');
+  await popup.getByRole('button', {name:'发送网页消息'}).click();
+  await show('提取本地素材');
+  await get('允许本次').click();
+  for (let i=0;i<50;i++) {
+    const candidate=app.windows().find(item=>!item.isClosed() && item.url().endsWith('?floating=1'));
+    if (candidate) { popup=candidate; break; }
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  await popup.getByText('已保留网页证据。',{exact:true}).waitFor();
+  const capture=popup.getByRole('button',{name:'查看素材 · 网页 · 可见截图'});
+  await capture.waitFor();
+  await app.evaluate(({shell})=>{ shell.openPath=async path=>{global.openedEvidence=path;return '';}; });
+  await capture.click();
+  const evidencePath=await app.evaluate(()=>global.openedEvidence);
+  assert.ok(evidencePath);
+  assert.deepEqual((await readFile(evidencePath)).subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+  await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器标签操作');
+  await popup.getByRole('button', {name:'发送网页消息'}).click();
+  await popup.getByText('浏览器标签操作完成。',{exact:true}).waitFor();
+  assert.equal(await page.locator('.web-tab').count(),2);
   await Promise.all([popup.waitForEvent('close'),
-    app.evaluate(({BrowserWindow}, id) => BrowserWindow.fromId(id).close(), popupId)]);
+    app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await get('加入书签').click();
   await show('已加入书签。');
   await get('新建标签页').click();
@@ -626,6 +716,8 @@ try {
   assert.deepEqual(problems, []);
   console.log('Electron + Python + Agents SDK: chat, permissions, layouts, video, PDF annotation and export.');
 } catch (error) {
+  failed=true;
+  console.error(error);
   if (page && !page.isClosed()) {
     await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});
     console.error((await page.locator('main').innerText().catch(() => '')).slice(-1500));
@@ -634,9 +726,11 @@ try {
   }
   throw error;
 } finally {
-  if (app) await app.close();
+  if (app && failed) {
+    try { app.process().kill(); } catch {}
+  } else if (app) await app.close();
   mock.closeAllConnections();
   await new Promise(resolve => mock.close(resolve));
   await execute(python, [path.join(root, 'tests', 'seed_desktop.py'), 'cleanup', home], { env }).catch(() => {});
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries:8, retryDelay:150 });
 }

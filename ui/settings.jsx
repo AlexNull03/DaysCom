@@ -94,6 +94,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
       </label>;
     })}
     <p className="muted">原生文件理解目前接受 PDF。可选 Responses、OpenRouter 或中国内地百炼的 Qwen-Long／Qwen-Doc。列表没有对应模型时，在供应商中获取列表或补充官方标识。</p>
+    <p className="muted">百炼可选 Qwen4-Max 进行实时联网和视频理解。其他模型如不返回搜索来源，应用会提示更换模型或另配检索服务。</p>
     <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>
     {feedback && <p className="text-ok" role="status">{feedback}</p>}
     <ErrorNotice message={problem} />

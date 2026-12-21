@@ -36,10 +36,10 @@ export function Automation({scene, call, state, target}) {
         <label>触发方式<select {...field('mode')}><option value="interval">固定间隔</option><option value="fixed">每天固定时间</option><option value="random">随机时间 · 一至两个间隔之间</option>
           {kind==='diary_read' && <option value="trigger">打开日记时触发</option>}</select></label>
         {options.mode==='fixed' && <label>当地时间<input type="time" {...field('time')}/></label>}
-        <div className="field-grid"><label>最短间隔（分钟）<input min="5" max="1440" type="number" {...field('minutes')}/></label>
-          <label>每日上限<input min="1" max="12" type="number" {...field('limit')}/></label>
+        <div className="field-grid"><label>最短间隔（分钟）<input min="1" max="1440" type="number" {...field('minutes')}/></label>
+          <label>每日上限<input min="1" max="240" type="number" {...field('limit')}/></label>
           <label>免打扰开始（时）<input type="number" min="0" max="23" {...field('start')}/></label><label>免打扰结束（时）<input type="number" min="0" max="23" {...field('end')}/></label></div>
-        <div className="muted">{options.zone} · 仅在应用打开时运行。开始和结束相同表示全天可用。</div>
+        <div className="muted">{options.zone} · 模型回复期间和结束后 60 秒不会唤起。开始和结束相同表示全天可用。</div>
         <ErrorNotice message={error}/>
         <div className="button-line">{job && <button className="button" onClick={()=>save(false)}>关闭计划</button>}
           <button className="button button--primary" disabled={!target || !state.selected_model} onClick={()=>save(true)}>{job?'更新计划':'启用计划'}</button></div>

@@ -60,13 +60,13 @@ npm.cmd run test:desktop
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.1**，保留 0.1.0 原包。详见 [修复规范](doc/0.1.1%20修复规范.md) 和 [问题报告](doc/错误与问题汇报.md)。本版支持编辑／删除模型、按挂载分析视频或 PDF、网页对话独立浮窗及折叠的工具过程。音频理解、转写和合成暂停；真实厂商专项能力仍需账户级验证。
+当前开发版为 **0.1.2**，保留 0.1.0 和 0.1.1 原包。详见 [陪伴连续性规范](doc/陪伴连续性规范.md) 和 [问题报告](doc/错误与问题汇报.md)。本版增加浏览器级操作、主动聊天冷却、场景共享和可查看的本地素材标记。语音入口仍暂停。
 
-使用本仓库独立的 Python 虚拟环境安装锁定依赖，再运行界面构建。构建脚本从 `package.json` 读取版本号，生成 `release/DaysCom-0.1.1/` 和 `release/DaysCom-0.1.1.zip`。构建拒绝覆盖已有同版本产物。
+使用本仓库独立的 Python 虚拟环境安装锁定依赖，再运行界面构建。构建脚本从 `package.json` 读取版本号，生成 `release/DaysCom-0.1.2/` 和 `release/DaysCom-0.1.2.zip`。构建拒绝覆盖已有同版本产物。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.1/DaysCom.exe).Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.2/DaysCom.exe).Path
 node tests/desktop.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive

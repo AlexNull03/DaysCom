@@ -147,6 +147,10 @@ class Reader {
     return sample;
   }
 
+  pageRange(source, destination, start, end) {
+    return exportPdf(this.python,this.serviceDir,[source,destination,String(start),String(end)],null,'dayscom.pdf_slice');
+  }
+
   close() {
     this.generation += 1;
     this.item = null;

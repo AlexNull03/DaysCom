@@ -1,0 +1,65 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from pypdf import PdfReader, PdfWriter
+from dayscom.application import Application
+from dayscom.pdf_slice import slice_pages
+from dayscom.timeline import Timeline
+from dayscom.tools import ToolContext
+
+
+class SceneTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        parent=tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        self.root=Path(parent.name)
+        self.events=[]
+        self.app=Application(self.root,self.events.append,None)
+        store=self.app.storage
+        store.activate(store.create_profile('场景'))
+        self.addCleanup(store.profiles.close)
+        self.addCleanup(store.db.close)
+        self.cid=self.app.conversation_new({})['id']
+
+    def test_pdf_page_bounds_and_order(self):
+        source=self.root/'source.pdf'
+        output=self.root/'range.pdf'
+        pdf=PdfWriter()
+        for width in (300,310,320):
+            pdf.add_blank_page(width=width,height=400)
+        with source.open('wb') as out:
+            pdf.write(out)
+        slice_pages(source,output,2,3)
+        self.assertEqual([p.mediabox.width for p in PdfReader(output).pages],[310,320])
+        with self.assertRaises(ValueError):
+            slice_pages(source,self.root/'invalid.pdf',0,5)
+
+    def test_activity_rules_discard_unneeded_fields(self):
+        params={'kind':'diary','id':self.cid,'event':{'action':'保存日记','body':'private'}}
+        self.assertFalse(self.app.scene_update(params))
+        self.app.planner_permission({'key':'diary.read','enabled':True})
+        self.assertTrue(self.app.scene_update(params))
+        self.assertNotIn('private',self.app.scene_prompt(self.cid))
+        self.assertEqual(self.app.scene_events('elsewhere'),[])
+        self.app.scene_update({**params,'clear':True})
+        self.assertEqual(self.app.scene_events(self.cid),[])
+
+    async def test_capture_timeline_and_private_path(self):
+        self.app.runs['r']=(asyncio.current_task(),self.cid)
+        self.app.reading_contexts['r']={'id':'book','page':2,'pages':3}
+        self.app.planner_permission({'key':'reader.read','enabled':True})
+        timeline=Timeline()
+        scope=ToolContext(self.app,'r','ask',False,{},None,'fixture',self.app.epoch,conversation=self.cid,timeline=timeline)
+        def deliver(event):
+            self.events.append(event)
+            if event['event']=='media.request':
+                self.app.media_complete({'trace':event['trace'],'data':{'path':'private-path','evidence':'key.pdf'}})
+        self.app.broadcast=deliver
+        with patch.object(self.app.tools,'emit_approval',new=AsyncMock()):
+            output=await self.app.tools.scene_capture(scope,{'source':'reader','format':'pdf','start':2,'end':3,'question':''},'test')
+        self.assertEqual(output,{'range':'PDF · 第 2–3 页','preview':True})
+        self.assertEqual(timeline.blocks[0]['kind'],'evidence')
+        self.assertNotIn('private-path',str(timeline.blocks))
+        self.assertEqual(self.events[-1]['event'],'media.release')

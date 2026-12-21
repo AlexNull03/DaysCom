@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -6,6 +6,7 @@ const toolNames = {
   browser_action: '浏览器操作', video_position: '读取视频进度', video_analyze: '分析视频',
   document_analyze: '分析文档', video_companion: '视频伴看', document_companion: '文档伴读',
   research_summary: '联网整理', reader_current_page: '读取当前页', net_provider_search: '联网搜索',
+  scene_capture:'提取场景素材', web_companion:'网页伴览', recent_state:'状态管家',
 };
 const statuses = {running:'运行中', completed:'已完成', interrupted:'已中断', failed:'失败'};
 const markdownComponents = {
@@ -13,10 +14,23 @@ const markdownComponents = {
   a: ({children}) => <span className="message-source">{children}</span>,
 };
 
-export function MessageBody({ row }) {
+export function MessageBody({ row, conversation }) {
+  const [problem,fail] = useState('');
   const blocks = row.blocks?.some(item => item.kind === 'text')
     ? row.blocks : [...(row.blocks || []), ...(row.body ? [{kind:'text',text:row.body}] : [])];
   return blocks.map((item, index) => {
+    if (item.kind === 'proactive') return <small className="binding-label" key={index}>主动对话唤起</small>;
+    if (item.kind === 'scene') return <small className="binding-label" key={index}>共享内容总结</small>;
+    if (item.kind === 'evidence') return <div className="message-step" key={index}>
+      <button type="button" className="quiet-button" onClick={async () => {
+        fail('');
+        try {
+          const reply = window.floating ? await window.floating.action('evidence', item.key)
+            : await window.desktop.evidence(conversation || row.conversation_id,item.key);
+          if (!reply?.ok) fail(reply?.message || '素材无法打开。');
+        } catch { fail('素材无法打开。'); }
+      }}>查看素材 · {item.text}</button>{problem && <small role="alert">{problem}</small>}
+    </div>;
     if (item.kind === 'tool') return <details className="message-step" key={index}>
       <summary>{toolNames[item.name] || item.name}<small>{statuses[item.status]}</small></summary>
       <p>{item.code || '执行状态'} · {statuses[item.status]}</p>

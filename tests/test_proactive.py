@@ -34,6 +34,35 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
         instant=datetime(2026,12,20,21,55,tzinfo=timezone.utc)
         self.assertEqual(next_time({**self.args,'start':22,'end':8},instant),'2026-12-21T08:00:00+00:00')
 
+    def test_one_minute_and_global_output_guard(self):
+        cfg={**self.args,'kind':'chat','minutes':1,'limit':180}
+        self.app.proactive_set(cfg)
+        job=self.store.one('SELECT * FROM proactive')
+        options=self.app.proactive_list({})['jobs'][0]['options']
+        options['binding']='fixture-ref'
+        instant=datetime(2026,12,21,0,0,tzinfo=timezone.utc)
+        contexts={'chat':self.cid}
+        self.app.runs['other']=(None,'other-conversation')
+        self.assertEqual(self.app.eligible(job,options,contexts,instant),'模型正在回复')
+        self.app.runs.clear()
+        self.app.last_output_at=(instant-timedelta(seconds=59,microseconds=999999)).isoformat()
+        self.assertEqual(self.app.eligible(job,options,contexts,instant),'回复结束后冷却中')
+        self.app.last_output_at=(instant-timedelta(seconds=60)).isoformat()
+        self.assertIsNone(self.app.eligible(job,options,contexts,instant))
+        with self.assertRaises(Failure):
+            self.app.proactive_set({**cfg,'limit':241})
+
+    async def test_proactive_timeline_marker_and_cooldown_stamp(self):
+        cfg={**self.args,'kind':'chat','minutes':1,'limit':180}
+        self.app.proactive_set(cfg)
+        with self.store.db as db:
+            db.execute('UPDATE proactive SET next_at=?',((datetime.now(timezone.utc)-timedelta(seconds=2)).isoformat(),))
+        with patch('dayscom.proactive.client_for',return_value=AsyncMock()), patch('dayscom.proactive.Runner.run',return_value=SimpleNamespace(final_output='主动交流')):
+            self.assertTrue(await self.app.proactive_tick({'contexts':{'chat':self.cid}}))
+        rows=self.app.conversation_messages({'id':self.cid})['messages']
+        self.assertEqual(rows[-1]['blocks'],[{'kind':'proactive','text':'','name':'','key':None}])
+        self.assertIsNotNone(self.store.pref('chat.last_output_at'))
+
     async def test_consent_and_slot(self):
         with self.assertRaises(Failure):
             self.app.proactive_set(self.args)

@@ -24,7 +24,8 @@ def transport_supports(kind, provider, model_code=""):
         return protocol == "responses" or (protocol == "chat_completions" and (bailian or host == "openrouter.ai"))
     if kind == "file":
         return protocol == "responses" or (protocol == "chat_completions" and (
-            host == "openrouter.ai" or (host == "dashscope.aliyuncs.com" and model_code.casefold() in ("qwen-long", "qwen-doc-turbo"))))
+            host == "openrouter.ai" or ((host == "dashscope.aliyuncs.com" or bool(re.fullmatch(r"[a-z0-9-]+\.cn-[a-z0-9-]+\.maas\.aliyuncs\.com",host)))
+                                       and model_code.casefold() in ("qwen-long", "qwen-doc-turbo"))))
     if kind == "video":
         return protocol == "chat_completions"
     return kind in PURPOSES

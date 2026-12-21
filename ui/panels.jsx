@@ -210,6 +210,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
           onChange={e=>scene.permit(scene.kind+'.'+op,e.target.checked)}/>{scene.kind==='reader'?'AI 伴读 · 读取当前页和批注':`AI ${op === 'read'?'读取':'写入'}${scene.label}`}</label>)}
         <button className="inspector-row" disabled={!scene.available} onClick={scene.select}><MessageSquare size={16}/><span className="ellipsis">{scene.linked?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!scene.available} onClick={scene.chat}>打开{scene.label}对话</button>
+          {scene.review && <button className="button button--small" onClick={scene.review}>共享并总结</button>}
           {scene.linked && <button className="quiet-button" onClick={scene.detach}>解除挂载</button>}</div>
       </section>}
       {web && <section className="inspector-section">
@@ -217,9 +218,10 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
         <label className="check-label"><input type="checkbox" checked={web.control !== 'idle'} disabled={!web.current}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'stop')} />Browser Use · 操作网页</label>
-        <p>开启后允许在当前标签读取和操作普通控件。切换标签或网站会结束授权。请在网页内手动登录。</p>
+        <p>可操作浏览器地址栏、搜索和标签页。Agent 切换标签后须重新授权读取；手动切换会停止接管。请在网页内手动登录。</p>
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!web.current} onClick={web.chat}>打开网页对话</button>
+          {web.review && <button className="button button--small" onClick={web.review}>共享并总结</button>}
           {web.bound && <button className="quiet-button" onClick={web.detach}>解除挂载</button>}</div>
       </section>}
       {video && <section className="inspector-section">
@@ -232,6 +234,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         </button>
         <div className="button-line"><button type="button" className="button button--small" disabled={!video.asset} onClick={video.chat}>
           打开视频对话</button>
+          {video.review && <button className="button button--small" onClick={video.review}>共享并总结</button>}
           {video.bound && <button className="quiet-button" type="button" onClick={video.detach}>解除挂载</button>}</div>
       </section>}
       {state.profile && <Automation key={state.profile+auto.scene} state={state} {...auto}/>}

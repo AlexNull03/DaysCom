@@ -59,6 +59,8 @@ class PageControl {
     this.state = 'idle';
     this.read = false;
     this.generation = 0;
+    this.chromeGeneration = 0;
+    this.pageBlocked = false;
     this.runId = null;
     this.task = null;
   }
@@ -66,13 +68,14 @@ class PageControl {
   change(command) {
     const active = ['running','shared'].includes(this.state);
     if (command === 'read') this.read = !this.read;
-    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; }
-    else if (command === 'start' && this.state === 'idle') this.state = 'running';
+    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; this.pageBlocked = false; }
+    else if (command === 'start' && this.state === 'idle') { this.state = 'running'; this.pageBlocked = false; }
     else if (command === 'pause' && active) this.state = 'paused';
     else if (command === 'resume' && this.state === 'paused') this.state = 'running';
     else if (command === 'shared' && active) this.state = 'shared';
     else throw new Error('当前状态无法执行该操作。');
     if (['read','start','stop'].includes(command)) this.generation++;
+    if (['start','stop'].includes(command)) this.chromeGeneration++;
     if (command === 'resume') { this.task?.resolve(); this.task = null; }
     if (command === 'stop') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
   }
@@ -88,9 +91,12 @@ class PageControl {
 
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
-    if (!tab?.url || tab.error || this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
-    return { id: tab.id, generation: this.generation, origin: new URL(tab.url).origin,
-      read: this.read || ['running','shared'].includes(this.state), write: ['running','shared'].includes(this.state) };
+    if (!tab || this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
+    const chrome = ['running','shared'].includes(this.state);
+    return { id: tab.id, generation: this.generation, origin: tab.url ? new URL(tab.url).origin : null,
+      read: Boolean(tab.url && !tab.error && (this.read || chrome && !this.pageBlocked)),
+      write: Boolean(tab.url && !tab.error && chrome && !this.pageBlocked),
+      chrome, chromeGeneration: this.chromeGeneration };
   }
 
   async run(request) {
@@ -116,6 +122,15 @@ class PageControl {
     const current = this.grant();
     const tab = this.browser.tabs.get(this.browser.id);
     const approved = request.grant;
+    if (request.args.action.startsWith('chrome_')) {
+      const check = () => Date.now() - started <= 105000 && !this.browser.disposed && this.browser.bounds &&
+        this.grant()?.chrome && this.chromeGeneration === approved.chromeGeneration &&
+        !this.browser.window.isMinimized() && this.browser.window.isVisible();
+      if (!approved.chrome || !check()) throw new Error('浏览器未显示或 Browser Use 已撤销。');
+      this.runId = request.run_id;
+      this.browser.publish();
+      return this.browser.chrome(request.args, () => check() && this.runId === request.run_id);
+    }
     if (Date.now() - started > 105000 || !this.browser.view || !tab || !current || current.id !== approved.id || current.origin !== approved.origin ||
         current.generation !== approved.generation || this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('当前网页未显示或授权已变化。');
     const args = request.args;
@@ -130,6 +145,30 @@ class PageControl {
     if (result.error) throw new Error(result.error);
     if (args.action === 'observe' && this.grant()?.generation !== approved.generation) throw new Error('已停止读取。');
     return result;
+  }
+
+  async capture(approved, format) {
+    for (let i=0; !this.browser.view && i<20 && !this.browser.disposed; i++) {
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    const check = () => {
+      const current=this.grant(), tab=this.browser.tabs.get(this.browser.id), wc=tab?.view.webContents;
+      if (!current?.read || current.id!==approved.id || current.generation!==approved.generation ||
+          current.origin!==approved.origin || wc?.isLoading() || wc?.getURL()!==tab?.url ||
+          this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('网页已变化或读取授权已撤销。');
+      return wc;
+    };
+    const wc=check();
+    if (!this.browser.view) throw new Error('请先显示网页。');
+    const url=wc.getURL();
+    const locked=await wc.executeJavaScriptInIsolatedWorld(999,[{code:
+      '!!document.querySelector("input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]")'}]);
+    if (locked || wc!==check() || wc.getURL()!==url) throw new Error('此网页含敏感字段或已经切换。');
+    const bytes=format==='pdf'
+      ? await wc.printToPDF({printBackground:true,preferCSSPageSize:false})
+      : (await wc.capturePage()).toPNG();
+    if (wc!==check() || wc.getURL()!==url || !bytes.length || bytes.length>16*1024*1024) throw new Error('网页捕获失败。');
+    return bytes;
   }
 }
 module.exports = { PageControl };
