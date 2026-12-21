@@ -60,16 +60,18 @@ npm.cmd run test:desktop
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.2**，保留 0.1.0 和 0.1.1 原包。详见 [陪伴连续性规范](doc/陪伴连续性规范.md) 和 [问题报告](doc/错误与问题汇报.md)。本版增加浏览器级操作、主动聊天冷却、场景共享和可查看的本地素材标记。语音入口仍暂停。
+当前开发版为 **0.1.3**，保留 0.1.0、0.1.1、0.1.2 原包。详见 [0.1.3 修订规范](doc/0.1.3%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
 
-使用本仓库独立的 Python 虚拟环境安装锁定依赖，再运行界面构建。构建脚本从 `package.json` 读取版本号，生成 `release/DaysCom-0.1.2/` 和 `release/DaysCom-0.1.2.zip`。构建拒绝覆盖已有同版本产物。
+三个 Windows 分发形态：`DaysCom-0.1.3-Setup.exe` 安装到当前用户，`DaysCom-0.1.3-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.3.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.2/DaysCom.exe).Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.3/DaysCom.exe).Path
 node tests/desktop.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --portable
+.\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --installer "C:\path\to\ISCC.exe"
 ```
 
 打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。
