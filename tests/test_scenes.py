@@ -1,4 +1,6 @@
 import asyncio
+import json
+from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +9,7 @@ from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
-from dayscom.tools import ToolContext, page_selection
+from dayscom.tools import ToolContext, page_selection, build_tools, DELEGATES
 from dayscom.errors import Failure
 from dayscom.pdf_text import suspect_text
 
@@ -81,3 +83,24 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timeline.blocks[0]['kind'],'evidence')
         self.assertNotIn('private-path',str(timeline.blocks))
         self.assertEqual(self.events[-1]['event'],'media.release')
+
+    async def test_state_role_position_and_video_approval_scope(self):
+        self.app.runs['r']=(asyncio.current_task(),self.cid)
+        scope=ToolContext(self.app,'r','free',False,{},None,'fixture',self.app.epoch,conversation=self.cid,timeline=Timeline())
+        allowed=next(allowed for name,_,_,allowed in DELEGATES if name=='recent_state')
+        tools={t.name:t for t in build_tools(allowed,role='状态管家')}
+        wrapper=SimpleNamespace(context=scope)
+        stale=json.loads(await tools['video_position'].on_invoke_tool(wrapper,'{}'))
+        self.assertEqual(stale['error']['code'],'CONTEXT_REQUIRED')
+        self.app.video_contexts['r']={'id':'test','name':'video','time_ms':400,'duration_ms':1000,'captured_at':'now'}
+        ok=json.loads(await tools['video_position'].on_invoke_tool(wrapper,'{}'))
+        self.assertEqual(ok['data']['time_ms'],400)
+        rejected=json.loads(await tools['video_analyze'].on_invoke_tool(wrapper,'{}'))
+        self.assertEqual(rejected['error']['code'],'PERMISSION_DENIED')
+        with patch.object(self.app.tools,'emit_approval',new_callable=AsyncMock) as approve:
+            for s in [('v','m'),('v','m'),('v','new-model')]:
+                await self.app.tools.consent_media(scope,'a','素材',{'query':'时间范围'},s)
+            self.assertEqual(approve.await_count,2)
+            self.app.tools.finish('r')
+            await self.app.tools.consent_media(scope,'b','素材',{'query':'时间范围'},('v','m'))
+            self.assertEqual(approve.await_count,3)

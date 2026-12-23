@@ -68,11 +68,13 @@ function notify(value) {
     prepareMedia(value).then(async data => {
       if (!activeMedia.has(value.trace)) return;
       if (data && value.retain && value.epoch === profileEpoch && profileId) {
-        data.evidence=await evidence.keep(profileRoot(),profileId,value.conversation,data.path);
+        try { data.evidence=await evidence.keep(profileRoot(),profileId,value.conversation,data.path); }
+        catch { data.preview_warning='本地素材预览未保存，分析仍可继续。'; }
       }
       if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
     }).catch(error => owner.send('media.complete', {
-      trace: value.trace, error: /[\u3400-\u9fff]/.test(error.message) && !error.code
+      trace: value.trace, code: ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY'].includes(error.code)?error.code:'MEDIA_UNAVAILABLE',
+      error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY'].includes(error.code))
         ? error.message.slice(0,180) : '媒体已更换、未授权或超出接口大小限制。请检查原文件及范围。',
     }, value.epoch).catch(() => {}));
     return;
@@ -98,21 +100,21 @@ function notify(value) {
 
 const profileRoot = () => path.join(app.getPath('userData'),'profiles-v1');
 
-async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id }) {
+async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id, visual, max_bytes }) {
   if (epoch !== profileEpoch) throw new Error('Profile changed');
   if (source === 'browser') {
     if (!['pdf','png'].includes(format) || !browser || !grant) throw new Error('浏览器未授权。');
     const owner=browser;
     const target=owner.control.captureGrant(grant,run_id);
-    const sample=await owner.control.capture(target,format);
+    const sample=await owner.control.capture(target,format,visual?run_id:null);
     const folder=await mkdtemp(path.join(tmpdir(),'dayscom-agent-web-'));
     try {
       const file=path.join(folder,'page.'+format);
-      await writeFile(file,sample,{flag:'wx'});
+      await writeFile(file,sample.bytes,{flag:'wx'});
       if (!activeMedia.has(trace) || browser!==owner || epoch!==profileEpoch ||
           owner.control.grant()?.generation!==target.generation) throw new Error('网页已变更。');
       mediaFiles.set(trace,folder);
-      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图')};
+      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图'),vision:sample.vision};
     } catch (error) {
       await rm(folder,{recursive:true,force:true}).catch(()=>{});
       throw error;
@@ -147,19 +149,28 @@ async function prepareMedia({ trace, epoch, source, id, start, end, format, gran
     }
   }
   if (source === 'video') {
-    if (video.grant !== id) throw new Error('Video grant expired');
-    if (start !== null) {
+    if (video.grant !== id) throw Object.assign(new Error('视频读取授权已经关闭，请检查已挂载的视频。'),{code:'MEDIA_REVOKED'});
+    if (video.job) throw Object.assign(new Error('视频正在导出，请等本次处理结束后重试。'),{code:'MEDIA_BUSY'});
+    const limit=Number.isSafeInteger(max_bytes)?Math.min(max_bytes,16*1024*1024):16*1024*1024;
+    const canUseOriginal=['.mp4','.webm'].includes(path.extname(item.file).toLowerCase()) && (await stat(item.file)).size<limit;
+    if (start !== null || !canUseOriginal) {
       const folder = await mkdtemp(path.join(tmpdir(), 'dayscom-agent-video-'));
       if (!activeMedia.has(trace)) { await rm(folder, { recursive: true, force: true }); return null; }
       // FFmpeg may still have a handle during cancellation.
       try {
         const frame=format==='png';
         const destination = path.join(folder, frame?'frame.png':'clip.mp4');
-        const info = await video.export({ id, kind: frame?'frame':'clip', start, end }, epoch, destination);
-        if (!activeMedia.has(trace) || video.grant !== id || epoch !== profileEpoch ||
-            (await stat(destination)).size > 16 * 1024 * 1024) throw new Error('Clip unavailable');
+        const from=start ?? 0,to=end ?? item.duration;
+        const info = await video.export({id,kind:frame?'frame':'clip',start:from,end:to,
+          maxBytes:frame?undefined:limit},epoch,destination);
+        if (!activeMedia.has(trace) || video.grant !== id || epoch !== profileEpoch) {
+          throw Object.assign(new Error('视频已更换，或本次分析已取消。'),{code:'MEDIA_CHANGED'});
+        }
+        if ((await stat(destination)).size>=limit) {
+          throw Object.assign(new Error('处理后的素材仍超过接口上限。'),{code:'RESOURCE_LIMIT'});
+        }
         mediaFiles.set(trace, folder);
-        return { path: destination, name: item.name, start_ms: start, end_ms: start + (info.duration || 0) };
+        return { path:destination,name:item.name,start_ms:from,end_ms:from+(info.duration || 0),prepared:true };
       } catch (error) {
         await rm(folder, { recursive: true, force: true }).catch(() => {});
         throw error;

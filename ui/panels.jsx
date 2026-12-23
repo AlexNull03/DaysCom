@@ -220,6 +220,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" checked={!!web.control && web.control !== 'idle'}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'disable')} />Browser Use · 操作网页</label>
         <p>可操作地址栏、搜索和标签页。开关跨标签保留；页面变更后需重新观察控件。请在网页内手动登录。</p>
+        {web.control==='running' && <button className="button button--small" onClick={web.share}>与 AI 一起操作画布</button>}
         {!web.bound && <p>先选择会话，开启的权限才会用于该对话。</p>}
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!web.current} onClick={web.chat}>打开网页对话</button>
@@ -229,7 +230,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       {video && <section className="inspector-section">
         <label className="check-label"><input type="checkbox" disabled={!video.asset} checked={video.reading}
           onChange={event => video.changeReading(event.target.checked)} />允许读取提问时的播放位置</label>
-        <p>可读取当前进度。需要分析完整视频或片段时，会先显示范围与目标模型服务。</p>
+        <p>播放位置不等于已观看。发送画面前会显示目标模型；自由执行下可以一次确认本轮同一视频与模型。</p>
 
         <button className="inspector-row" disabled={!video.asset} type="button" onClick={video.select}>
           <MessageSquare size={16} /><span className="ellipsis">{video.bound?.title || '未选择'}</span><small>选择会话</small>

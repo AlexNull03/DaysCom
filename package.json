@@ -1,13 +1,13 @@
 {
   "name": "dayscom",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
     "build": "vite build",
     "start": "electron .",
-    "test": "node --test tests/bridge.test.cjs",
+    "test": "node --test tests/bridge.test.cjs tests/media-budget.test.cjs",
     "test:desktop": "npm run build && node tests/desktop.mjs"
   },
   "dependencies": {

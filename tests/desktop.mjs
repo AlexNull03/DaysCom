@@ -29,7 +29,16 @@ const recorded = [];
 const mock = createServer(async (req, res) => {
   if (req.url === '/example') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent=\'已展开详情\'">展开详情</button>');
+    res.end(`<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent='已展开详情'">展开详情</button>
+      <canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
+      <output aria-label="棋局">未落子</output><script>
+      const board=document.querySelector('canvas'), ctx=board.getContext('2d');
+      ctx.fillStyle='#e4bf83';ctx.fillRect(0,0,600,400);
+      for(let i=20;i<600;i+=40){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,400);ctx.stroke();}
+      for(let i=20;i<400;i+=40){ctx.beginPath();ctx.moveTo(0,i);ctx.lineTo(600,i);ctx.stroke();}
+      let n=0;
+      board.addEventListener('mousedown',e=>{if(e.isTrusted){n++;ctx.fillStyle='black';ctx.fillRect(290,190,20,20);document.querySelector('output').textContent='已落子 '+n;}});
+      </script>`);
     return;
   }
   if (req.url === '/v1/models') {
@@ -55,11 +64,12 @@ const mock = createServer(async (req, res) => {
   const prompt = payload.messages.findLast(item => item.role === 'user')?.content || '';
   if (Array.isArray(prompt)) {
     assert.equal(payload.model, 'third-fixture');
+    const photo=prompt.find(part=>part.type==='image_url');
     const media = prompt.find(part => part.type === 'video_url');
-    assert.ok(media?.video_url?.url.startsWith('data:video/mp4;base64,'));
+    assert.ok(photo?.image_url?.url.startsWith('data:image/png;base64,') || media?.video_url?.url.startsWith('data:video/mp4;base64,'));
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ id: 'media-fixture', object: 'chat.completion', created: 1700000000,
-      model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:'已分析测试视频。'}}] }));
+      model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:photo?'棋盘在截图中央。':'已分析测试视频。'}}] }));
     return;
   }
   if (!payload.stream && prompt.includes('读当前页测试素材')) {
@@ -88,6 +98,19 @@ const mock = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
   };
   event({ role: 'assistant' });
+  if (prompt==='截图落子测试') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const capture=calls[0],vision=capture?.data?.vision;
+    if (!calls.length || (calls.length<3 && vision && (calls[1]?.ok ?? true))) {
+      const name=calls.length?'browser_action':'scene_capture';
+      const args=vision?{action:'canvas_click',target:vision.id,value:`${Math.floor(vision.width/2)},${Math.floor(vision.height/2)}`}:
+        {source:'browser',format:'png',start:-1,end:-1,question:'棋盘落点位置在哪里？'};
+      event({tool_calls:[{index:0,id:'canvas-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();return;
+    }
+    event({content:calls[1]?.ok && calls[2]?.error?.code==='VISUAL_TARGET_STALE'?'画布点击成功，重复落点已阻止。':'画布测试失败 · '+JSON.stringify(calls.find(x=>!x.ok)?.error)});
+    event({},'stop');end();return;
+  }
   if (prompt.includes('总结刚刚授权共享的场景')) {
     if (!payload.messages.some(m=>m.role==='tool')) {
       assert.equal(payload.tool_choice.function.name,'document_companion');
@@ -280,6 +303,8 @@ try {
   await get('模型与用途').click();
   await page.getByLabel('视频理解默认模型').selectOption({ label: '备用模型 · 本机联调服务 · API · 待确认能力' });
   await show('已保存视频理解默认模型。');
+  await page.getByLabel('图片理解默认模型').selectOption({ label: '备用模型 · 本机联调服务 · API · 待确认能力' });
+  await show('已保存图片理解默认模型。');
   await get('高级').click();
   await page.getByLabel('浏览器工具轮数上限').fill('2000');
   await get('保存高级设置').click();
@@ -409,6 +434,14 @@ try {
   await page.getByRole('textbox', { name: '视频对话消息' }).fill('请给我播放位置');
   await get('发送视频消息').click();
   await show('播放位置 3200 毫秒');
+  const draggable=page.locator('.video-chat-grip');
+  const initialChat=await page.locator('.video-chat').boundingBox();
+  const grip=await draggable.boundingBox();
+  await page.mouse.move(grip.x+15,grip.y+grip.height/2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x-62,grip.y+grip.height/2,{steps:7});
+  await page.mouse.up();
+  assert.ok((await page.locator('.video-chat').boundingBox()).x<initialChat.x-40);
   await get('最小化视频对话').click();
   await get('展开视频回复').click();
   await page.screenshot({ path: path.join(evidence, 'video-playback.png') });
@@ -591,6 +624,20 @@ try {
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
   await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
+  await get('与 AI 一起操作画布').click();
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await show('提取并理解素材');
+  await get('允许本次').click();
+  for (let i=0;i<50;i++) {
+    const candidate=app.windows().find(item=>!item.isClosed() && item.url().endsWith('?floating=1'));
+    if(candidate){popup=candidate;break;}
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  const canvasReply=popup.getByText(/画布点击成功，重复落点已阻止。|画布测试失败/).last();
+  await canvasReply.waitFor();
+  assert.equal(await canvasReply.innerText(),'画布点击成功，重复落点已阻止。');
+  await web.getByText('已落子 1',{exact:true}).waitFor();
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器截图素材');
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await show('提取本地素材');
@@ -601,7 +648,7 @@ try {
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   await popup.getByText('已保留网页证据。',{exact:true}).waitFor();
-  const capture=popup.getByRole('button',{name:'查看素材 · 网页 · 可见截图'});
+  const capture=popup.getByRole('button',{name:'查看素材 · 网页 · 可见截图'}).last();
   await capture.waitFor();
   await app.evaluate(({shell})=>{ shell.openPath=async path=>{global.openedEvidence=path;return '';}; });
   await capture.click();

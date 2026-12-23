@@ -233,10 +233,10 @@ export function VideoPlayer({ shown, asset, setAsset, epoch, player, allowOpen, 
   </section>;
 }
 
-function boundPosition(x, y, width, height, area) {
+function boundPosition(x, y, width, height, area, snapEdges=true) {
   const maxX = Math.max(0, area.clientWidth - width);
   const maxY = Math.max(0, area.clientHeight - height);
-  const snap = (value, max) => value <= 15 ? 0 : max - value <= 15 ? max : Math.max(0, Math.min(max, value));
+  const snap = (value, max) => snapEdges && value <= 15 ? 0 : snapEdges && max-value <= 15 ? max : Math.max(0,Math.min(max,value));
   return [snap(x, maxX), snap(y, maxY)];
 }
 
@@ -281,15 +281,22 @@ export function VideoChat({ scene = '视频', name, rows, draft, update, submit,
       }} onPointerUp={()=>{drag.current=null;}} onPointerCancel={()=>{drag.current=null;}}/>)}
     {!small && <header className="video-chat-head"
       onPointerDown={e => {
-        if (e.target.closest('button')) return;
-        drag.current = [e.clientX - panel.current.offsetLeft, e.clientY - panel.current.offsetTop];
+        if (e.button!==0 || e.target.closest('button,select,input,textarea')) return;
+        e.preventDefault();
+        drag.current = {kind:'move',dx:e.clientX-panel.current.offsetLeft,dy:e.clientY-panel.current.offsetTop};
         e.currentTarget.setPointerCapture(e.pointerId);
       }} onPointerMove={e => {
-        if (!drag.current) return;
-        const [dx, dy] = drag.current;
-        setPoint(boundPosition(e.clientX - dx, e.clientY - dy, panel.current.offsetWidth, panel.current.offsetHeight, panel.current.offsetParent));
-      }} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
-      <strong className="ellipsis">{name}</strong>
+        if (drag.current?.kind!=='move' || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const {dx,dy}=drag.current;
+        setPoint(boundPosition(e.clientX-dx,e.clientY-dy,panel.current.offsetWidth,panel.current.offsetHeight,panel.current.offsetParent,false));
+      }} onPointerUp={e => {
+        if (drag.current?.kind==='move'){
+          const {dx,dy}=drag.current;
+          setPoint(boundPosition(e.clientX-dx,e.clientY-dy,panel.current.offsetWidth,panel.current.offsetHeight,panel.current.offsetParent));
+        }
+        drag.current=null;
+      }} onPointerCancel={() => { drag.current = null; }}>
+      <strong className="ellipsis video-chat-grip" title="拖动对话窗口">{name}</strong>
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={main} />
       <PermissionSelect value={mode} change={setMode} />
       <IconButton icon={Minus} label={`最小化${scene}对话`} onClick={() => { setSmall(true); setPoint(null); setEdit(false); }} />

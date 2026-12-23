@@ -54,6 +54,7 @@ export function Exchange({memory,state,call,refresh,initial,close}) {
       <div className="segments">{Object.entries({messages:'会话导出',settings:'配置导出',import:'导入'}).map(([value,name])=>
         <button key={value} aria-pressed={mode===value} disabled={busy} onClick={()=>{setMode(value);setKeys(false);report('');fail('');}}>{name}</button>)}</div>
       {mode==='messages' && (state.conversations.length ? <>
+        <p className="muted">所选消息附带已记录的脱敏工具参数、输出和供应商公开思考摘要。旧记录若未保存过程，不会补造。</p>
         <div className="field-grid"><label>会话（切换后保留已勾选项）<select aria-label="选择导出会话" value={id} onChange={e=>setId(e.target.value)}>
           {state.conversations.map(c=><option key={c.id} value={c.id}>{c.title} · {shortDate(c.updated)}</option>)}</select></label>
         <label>导出格式<select aria-label="导出格式" value={format} onChange={e=>setFormat(e.target.value)}>

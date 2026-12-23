@@ -231,6 +231,7 @@ class Proactive:
             state,detail='failed','生成失败，请核对连接和账户'
         finally:
             self.video_contexts.pop(run_id,None)
+            self.tools.finish(run_id)
             self.reading_contexts.pop(run_id,None)
             self.background_run=None
             self.emit("chat.finished", run_id=run_id)

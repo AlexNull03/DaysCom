@@ -771,6 +771,8 @@ export default function App() {
         permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();}),
         review:bindings.reader && area==='reader' ? direct(()=>reviewScene('reader',bindings.reader)) : null} : null}
       web={area === 'browser' && web ? { ...web, bound: state.conversations.find(c => c.id === webBinding),
+        share:direct(async()=>{if(await window.desktop.confirm('与 AI 一起使用','允许使用可见画布并在当前对话内落点？',
+          '仅在 DaysCom 内置网页操作。画面变化后需重新截图；可随时暂停或关闭。')) await webControl('shared');}),
         change: direct(webControl), select: () => setModal('web-binding'),
         chat: direct(() => webBinding ? attachWeb(webBinding) : setModal('web-binding')),
         review:webBinding && webTab?.url ? direct(()=>reviewScene('browser',webBinding)) : null,

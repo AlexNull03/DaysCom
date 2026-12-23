@@ -611,3 +611,8 @@ button[aria-pressed=true].icon-button { color:#aec7ff; background:#82a1ff25; }
   border:0;resize:none;border-radius:0;background:transparent;white-space:pre-wrap;overflow-wrap:anywhere;}
 .annotation-edit {overflow:auto;box-shadow:none;outline:none;}
 .annotation-preview {overflow:hidden;}
+.tool-record { margin:8px 0; display:grid; gap:4px; }
+.tool-record dt { font-size:12px; color:var(--muted); }
+.tool-record dd { margin:0; min-width:0; }
+.tool-record pre { padding:6px 8px; margin:0; max-height:160px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.video-chat-grip {user-select:none;min-width:24px;cursor:grab;}

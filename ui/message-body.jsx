@@ -35,6 +35,8 @@ export function MessageBody({ row, conversation }) {
       <summary>{item.role ? item.role+' · ' : ''}{toolNames[item.name] || item.name}<small>{statuses[item.status]}</small></summary>
       <p>{item.code || '执行状态'} · {statuses[item.status]}</p>
       {item.detail && <p>{item.detail}</p>}
+      <dl className="tool-record"><dt>参数（脱敏）</dt><dd><pre>{item.inputs?JSON.stringify(item.inputs,null,2):'旧记录未保存'}</pre></dd>
+        <dt>输出（脱敏）</dt><dd><pre>{item.output?JSON.stringify(item.output,null,2):item.status==='running'?'等待返回':'未记录'}</pre></dd></dl>
     </details>;
     if (item.kind === 'summary' && item.text) return <details className="message-step" key={index}>
       <summary>思考摘要</summary><p>{item.text}</p>

@@ -150,7 +150,7 @@ class VideoSource {
       name: item.name, captured_at: new Date().toISOString() };
   }
 
-  async export({ id, kind, start, end }, epoch, destination) {
+  async export({ id, kind, start, end, maxBytes }, epoch, destination) {
     if (this.job) throw new Error('请等待当前导出结束。');
     const item = this.get(id, epoch);
     if (kind !== 'frame' && kind !== 'clip') throw new Error('未知媒体操作。');
@@ -167,26 +167,33 @@ class VideoSource {
       const ext = kind === 'frame' ? '.png' : '.mp4';
       if (path.extname(destination).toLowerCase() !== ext) throw new Error(`请使用 ${ext} 后缀。`);
       const output = path.join(temporary, 'artifact' + ext);
+      const budget=Number.isSafeInteger(maxBytes)?Math.min(MAX_OUTPUT_BYTES,maxBytes):MAX_OUTPUT_BYTES;
+      const seconds=(end-start)/1000;
+      const bitrate=Math.floor(budget*8*.82 / Math.max(1,seconds) / 1000)-48;
+      if (kind==='clip' && maxBytes && bitrate<72) {
+        throw Object.assign(new Error('所选范围太长，无法压缩到模型接口上限。请改用较短区间，或读取当前帧。'),{code:'RESOURCE_LIMIT'});
+      }
       const switches = kind === 'frame'
         ? ['-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(1920,iw)':-2", '-threads', '2']
         : ['-t', ((end - start) / 1000).toFixed(3), '-map', '0:v:0', '-map', '0:a:0?',
-           '-vf', "scale='min(1280,iw)':-2", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-           '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-threads', '2', '-movflags', '+faststart'];
+           '-vf', maxBytes?"fps=12,scale='min(640,iw)':-2":"scale='min(1280,iw)':-2", '-c:v', 'libx264', '-preset', 'veryfast',
+           ...(maxBytes?['-b:v',Math.min(2600,bitrate)+'k','-maxrate',Math.min(2600,bitrate)+'k','-bufsize',Math.min(5200,bitrate*2)+'k']:['-crf','23']),
+           '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', maxBytes?'48k':'128k', '-threads', '2', '-movflags', '+faststart'];
       await execute(this.tools.encode, [
         '-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe',
-        '-ss', (start / 1000).toFixed(3), '-i', item.file, ...switches, '-fs', String(MAX_OUTPUT_BYTES), output,
+        '-ss', (start / 1000).toFixed(3), '-i', item.file, ...switches, '-fs', String(budget), output,
       ], { timeout: 90000, signal: quiet.signal });
       await this.unchanged(item);
       if (quiet.signal.aborted || item !== this.current) throw new Error('媒体操作已取消。');
       const info = await stat(output);
-      if (!info.isFile() || !info.size || info.size >= MAX_OUTPUT_BYTES) throw new Error('输出大小超出限制。');
+      if (!info.isFile() || !info.size || info.size >= budget) throw Object.assign(new Error('压缩产物仍超出大小限制，请缩短范围。'),{code:'RESOURCE_LIMIT'});
       let duration = null;
       if (kind === 'clip') {
         const raw = await execute(this.tools.probe, ['-v', 'error', '-show_entries', 'format=duration',
           '-of', 'default=nw=1:nk=1', output], { signal: quiet.signal });
         duration = Math.round(Number(raw.trim()) * 1000);
-        if (!Number.isFinite(duration) || Math.abs(duration - (end - start)) > 100) {
-          throw new Error('片段时长验证失败，请调整起止位置。');
+        if (!Number.isFinite(duration) || Math.abs(duration - (end - start)) > (maxBytes?200:100)) {
+          throw Object.assign(new Error('生成的片段未覆盖完整指定区间，请缩短范围或重试。'),{code:'MEDIA_RANGE_MISMATCH'});
         }
       }
       if (quiet.signal.aborted || item !== this.current) throw new Error('媒体操作已取消。');

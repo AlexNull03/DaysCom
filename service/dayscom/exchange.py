@@ -14,6 +14,7 @@ import xlsxwriter
 from .errors import Failure
 from .providers import VAULT, PROTOCOLS, EFFORTS, base_url, validate_text, vault_write, vault_delete
 from .storage import identifier, now
+from .tool_records import safe_text
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS imported(digest TEXT PRIMARY KEY, stamp TEXT NOT NULL, kind TEXT NOT NULL);'''
 LIMIT = 20 * 1024 ** 2
@@ -24,19 +25,48 @@ def guarded(value):
     return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) or value.startswith(('\t','\r','\n')) else value
 
 
+def process_blocks(raw):
+    result=[]
+    for block in json.loads(raw or '[]'):
+        kind=block.get("kind")
+        if kind=="summary":
+            result.append({"type":"公开思考摘要","text":safe_text(block.get("text",""),8000)})
+        elif kind in ("tool","diagnostic"):
+            result.append({"type":"工具调用","tool":block.get("name"),"role":block.get("role","主智能体"),
+                           "status":block.get("status"),"code":block.get("code"),"detail":block.get("detail"),
+                           "parameters":block.get("inputs"),"output":block.get("output")})
+    return result
+
+
+def process_text(message):
+    parts=[]
+    for item in message.get("process",[]):
+        if item["type"]=="公开思考摘要":
+            parts.append("公开思考摘要："+item["text"])
+        else:
+            parts.append("工具调用："+str(item["tool"])+" · "+str(item["role"])+" · "+str(item["status"])+
+                         (" · "+item["code"] if item["code"] else "")+
+                         "\n参数："+(json.dumps(item["parameters"],ensure_ascii=False) if item["parameters"] is not None else "旧记录未保存")+
+                         "\n输出："+(json.dumps(item["output"],ensure_ascii=False) if item["output"] is not None else "旧记录未保存")+
+                         ("\n说明："+item["detail"] if item["detail"] else ""))
+    return "\n\n".join(parts)
+
 def transcript(rows, fmt):
     if fmt == 'json':
         return json.dumps({'version':1,'kind':'conversations','conversations':rows},ensure_ascii=False,indent=2).encode()
     if fmt in ('md','txt'):
         title, heading = ('# ','## ') if fmt == 'md' else ('','')
         return '\n\n'.join(title+c['title']+'\n\n'+'\n\n'.join(
-            f"{heading}{'我' if msg['role']=='user' else 'DaysCom'} · {msg['created']}\n\n{msg['body']}"
+            f"{heading}{'我' if msg['role']=='user' else 'DaysCom'} · {msg['created']}\n\n{msg['body']}"+
+            ("\n\n"+process_text(msg) if msg.get("process") else "")
             for msg in c['messages']) for c in rows).encode('utf8')
-    data = [['会话','序号','作者','时间','状态','分段','正文']]
+    data = [['会话','序号','作者','时间','状态','分段','正文','工具与公开思考摘要']]
     for c in rows:
         for i,m in enumerate(c['messages'],1):
-            for offset in range(0,max(1,len(m['body'])),16000):
-                data.append([c['title'], i, m['role'], m['created'], m['status'], offset//16000+1, m['body'][offset:offset+16000]])
+            process=process_text(m)
+            for offset in range(0,max(1,len(m['body']),len(process)),16000):
+                data.append([c['title'],i,m['role'],m['created'],m['status'],offset//16000+1,m['body'][offset:offset+16000],
+                             process[offset:offset+16000]])
     if fmt=='csv':
         output=io.StringIO(newline='')
         writer=csv.writer(output)
@@ -52,10 +82,11 @@ def transcript(rows, fmt):
             sheet.set_column('B:F',16)
             sheet.set_column('D:D',34)
             sheet.set_column('G:G',78,workbook.add_format({'text_wrap':True,'valign':'top'}))
+            sheet.set_column('H:H',76,workbook.add_format({'text_wrap':True,'valign':'top'}))
             style=workbook.add_format({'bold':True,'font_color':'white','bg_color':'#344573'})
             for i,row in enumerate(data):
                 sheet.write_row(i,0,row,style if not i else None)
-            sheet.autofilter(0,0,len(data)-1,6)
+            sheet.autofilter(0,0,len(data)-1,7)
         return output.getvalue()
     raise ValueError()
 
@@ -122,10 +153,14 @@ class Exchange:
                 if chosen is None and selection!='all':
                     raise ValueError()
                 messages=[]
-                for row in self.storage.rows('SELECT id,role,created,status,body FROM message WHERE conversation_id=? ORDER BY ordinal',cid):
+                for row in self.storage.rows('''SELECT m.id,m.role,m.created,m.status,m.body,t.blocks FROM message m
+                        LEFT JOIN chat_timeline t ON t.message_id=m.id WHERE m.conversation_id=? ORDER BY m.ordinal''',cid):
                     if chosen is not None and row['id'] not in chosen:
                         continue
                     row.pop('id')
+                    steps=process_blocks(row.pop("blocks"))
+                    if steps:
+                        row["process"]=steps
                     if row['status']=='streaming':
                         raise Failure('RUN_BUSY','请先等待回复结束，或取消选择生成中的消息。')
                     messages.append(row)

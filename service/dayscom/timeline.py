@@ -1,8 +1,9 @@
-"""Displayable stream events. Tool arguments and raw tool outputs stay out of the transcript."""
+"""Displayable stream events; only public projections enter the transcript."""
 
 import json
 import re
 from .tool_diagnostics import hint
+from .tool_records import public_args, public_output, safe_text
 
 
 class Timeline:
@@ -52,7 +53,8 @@ class Timeline:
             name = self.field(raw, "name")
             if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", name):
                 return None
-            block = self.append("tool", name=name, key=call_id, status="running")
+            block = self.append("tool", name=name, key=call_id, status="running",
+                                inputs=public_args(name,self.field(raw,"arguments")))
             if call_id and block and block.get("key") == call_id:
                 self.calls[call_id] = block
             return block
@@ -68,10 +70,14 @@ class Timeline:
                         code = candidate
                 except (ValueError, AttributeError):
                     pass
-            block.update(status="failed" if code else "completed", code=code, detail=hint(code) if code else None)
+            block.update(status="failed" if code else "completed",code=code,detail=hint(code) if code else None,
+                         output=public_output(block["name"],output))
             return block
         return None
 
+    def public_blocks(self):
+        return [{**b,"text":safe_text(b["text"],8000)} if b["kind"]=="summary" else b for b in self.blocks]
+
     def save(self, db, message_id):
         db.execute("INSERT OR REPLACE INTO chat_timeline VALUES(?,?)",
-                   (message_id, json.dumps(self.blocks, ensure_ascii=False)))
+                   (message_id, json.dumps(self.public_blocks(), ensure_ascii=False)))
