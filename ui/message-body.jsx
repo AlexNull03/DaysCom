@@ -6,7 +6,7 @@ const toolNames = {
   browser_action: '浏览器操作', video_position: '读取视频进度', video_analyze: '分析视频',
   document_analyze: '分析文档', video_companion: '视频伴看', document_companion: '文档伴读',
   research_summary: '联网整理', reader_current_page: '读取当前页', net_provider_search: '联网搜索',
-  scene_capture:'提取场景素材', web_companion:'网页伴览', recent_state:'状态管家',
+  scene_capture:'提取场景素材', web_companion:'网页伴览', recent_state:'状态管家', reader_pages:'读取 PDF 指定页',
 };
 const statuses = {running:'运行中', completed:'已完成', interrupted:'已中断', failed:'失败'};
 const markdownComponents = {
@@ -31,9 +31,10 @@ export function MessageBody({ row, conversation }) {
         } catch { fail('素材无法打开。'); }
       }}>查看素材 · {item.text}</button>{problem && <small role="alert">{problem}</small>}
     </div>;
-    if (item.kind === 'tool') return <details className="message-step" key={index}>
-      <summary>{toolNames[item.name] || item.name}<small>{statuses[item.status]}</small></summary>
+    if (item.kind === 'tool' || item.kind==='diagnostic') return <details className="message-step" key={item.key || index}>
+      <summary>{item.role ? item.role+' · ' : ''}{toolNames[item.name] || item.name}<small>{statuses[item.status]}</small></summary>
       <p>{item.code || '执行状态'} · {statuses[item.status]}</p>
+      {item.detail && <p>{item.detail}</p>}
     </details>;
     if (item.kind === 'summary' && item.text) return <details className="message-step" key={index}>
       <summary>思考摘要</summary><p>{item.text}</p>

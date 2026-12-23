@@ -9,6 +9,7 @@ from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
 from dayscom.tools import ToolContext, page_selection
 from dayscom.errors import Failure
+from dayscom.pdf_text import suspect_text
 
 
 class SceneTest(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +42,17 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p.mediabox.width for p in PdfReader(picked).pages],[320,300,310])
         with self.assertRaises(Failure):
             page_selection('1-300',300)
+
+    def test_broken_text_and_settings_limits(self):
+        for value in ('','a\ufffd\ufffd','(cid:15)(cid:89)','\ue121\ue122'):
+            self.assertTrue(suspect_text(value))
+        self.assertFalse(suspect_text('决策树：分类规则 abc 概率 32%。'))
+        self.assertEqual(self.app.advanced(),{'browser_turns':120})
+        self.app.advanced_save({'browser_turns':2000})
+        self.assertEqual(self.app.advanced(),{'browser_turns':2000})
+        for value in (2001, 7, True, '14'):
+            with self.assertRaises(Failure):
+                self.app.advanced_save({'browser_turns':value})
 
     def test_activity_rules_discard_unneeded_fields(self):
         params={'kind':'diary','id':self.cid,'event':{'action':'保存日记','body':'private'}}

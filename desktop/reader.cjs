@@ -36,7 +36,8 @@ function validateLayer(layer) {
     if (item.type === 'image' && (!coordinate(item.x) || !coordinate(item.y) || !coordinate(item.w) || !coordinate(item.h) ||
         !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(item.src))) throw new Error('批注图片无效。');
     if (item.type === 'text'  && (!coordinate(item.x) || !coordinate(item.y) ||
-        typeof item.text !== 'string' || !item.text.trim() || item.text.length > 500 || !number(item.size, 9, 32))) {
+        typeof item.text !== 'string' || !item.text.trim() || item.text.length > 500 || !number(item.size, 9, 32) ||
+        ((item.w!==undefined || item.h!==undefined) && (!number(item.w,.01,1)||!number(item.h,.01,1))))) {
       throw new Error('文本批注的位置或大小无效。');
     }
   }

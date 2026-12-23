@@ -376,7 +376,7 @@ export default function App() {
     try {
       const reading = bindings.reader === id && state.rights['reader.read'] ? await readerReference.current?.() : null;
       await persistDraft();
-      const setup = { ...options, mode, online, web: area === 'browser' && webBinding === id,
+      const setup = { ...options, mode, online, web: webBinding === id,
         id, model_id: model.id, effort: model.effort, video: position, reading };
       const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
         await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
@@ -411,7 +411,7 @@ export default function App() {
     if (!showFloating || event.conversation_id !== current) return;
     if (event.action === 'main') { setArea('chat'); return; }
     if (event.action === 'online') { setOnline(value => !value); return; }
-    if (event.action === 'mode' && ['ask','execute','free'].includes(event.body)) { setMode(event.body); return; }
+    if (event.action === 'mode' && ['ask','execute','free'].includes(event.body)) { changeMode(event.body).catch(display); return; }
     if (event.action === 'draft') setLocalDraft(event.body || '');
     if (event.action === 'send' && event.body?.trim()) {
       setLocalDraft(event.body);
@@ -428,7 +428,7 @@ export default function App() {
     if (row.id === R.current) await persistDraft();
     await call(`conversation.${action}`, { id: row.id, confirmed: true });
     const next = await refresh();
-    if (action === 'delete' && row.id === webBinding) { await webControl('stop'); setWebBinding(''); setWebChat(false); }
+    if (action === 'delete' && row.id === webBinding) await detachWeb();
     if (action === 'delete' && row.id === videoBinding) {
       await changeVideoPermission(false);
       setVideoBinding('');
@@ -451,17 +451,29 @@ export default function App() {
   }
 
   async function webControl(command) {
+    if (command==='start' && !await window.desktop.confirm('启用 Browser Use',
+      '允许挂载的对话操作 DaysCom 浏览器和普通网页？',
+      '导航与标签操作不再逐次确认。可随时暂停或终止。不会获得登录、付款、删除或系统操作权限。')) return;
     const response = await window.desktop.browser('control', { command }, state.epoch);
     setWeb(unwrap(response));
   }
+  async function changeMode(value) {
+    if (value==='free' && mode!=='free' && !await window.desktop.confirm('启用自由执行',
+      '允许 Agent 在已授权工作区创建文件和目录，无需逐项确认？','外发、覆盖、移动、删除及任意宿主命令不在此权限内。')) return;
+    setMode(value);
+  }
   function updateWeb(next) {
     setWeb(next);
-    if (!next.tabs.length) { setWebBinding(''); setWebChat(false); }
+  }
+  async function detachWeb() {
+    unwrap(await window.desktop.browser('bind',{id:null},R.epoch));
+    setWebBinding('');setWebChat(false);
   }
   async function attachWeb(id) {
     if (!id) id = await newConversation();
     else await choose(id);
     if (!id) return;
+    unwrap(await window.desktop.browser('bind',{id},R.epoch));
     setWebBinding(id); setWebChat(true); setArea('browser'); setModal(null);
     if (!wide) setRight(false);
   }
@@ -719,7 +731,7 @@ export default function App() {
                 send={submit} stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
                 activeRun={activeRun} sending={sending} active={Boolean(current)} configured={configured}
                 openSettings={showSettings} openModels={showModelSettings} usage={usage} estimate={estimate}
-                online={online} setOnline={setOnline} mode={mode} setMode={setMode} attach={direct(addAttachment)} />}
+                online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)} attach={direct(addAttachment)} />}
           </div>}
         </>}
       {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
@@ -735,7 +747,7 @@ export default function App() {
         </Suspense></Recover>}
       {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
         <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
-          submit={() => submit({})} run={activeRun} online={online} setOnline={setOnline} mode={mode} setMode={setMode}
+          submit={() => submit({})} run={activeRun} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
           stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
           close={() => setVideoChat(false)} main={() => setArea('chat')} />}
       {connection === 'ready' && user && !switching && (browserUsed || area === 'browser') &&
@@ -743,7 +755,7 @@ export default function App() {
           onChange={updateWeb} overlay={Boolean(nativeOverlay || modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
       {localScene && sceneChat === area && linked?.id === current && <VideoChat scene={activeArea[1]} name={linked.title}
         rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
-        submit={() => submit({scene:area})} online={online} setOnline={setOnline} mode={mode} setMode={setMode}
+        submit={() => submit({scene:area})} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
         close={() => setSceneChat('')} main={() => setArea('chat')}/>}
       <nav className="mobile-bar" aria-label="功能导航">
         {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
@@ -762,7 +774,7 @@ export default function App() {
         change: direct(webControl), select: () => setModal('web-binding'),
         chat: direct(() => webBinding ? attachWeb(webBinding) : setModal('web-binding')),
         review:webBinding && webTab?.url ? direct(()=>reviewScene('browser',webBinding)) : null,
-        detach: () => { setWebBinding(''); setWebChat(false); } } : null}
+        detach: direct(detachWeb) } : null}
       video={area === 'video' ? { asset: video, bound: state.conversations.find(item => item.id === videoBinding),
         reading: videoReading, changeReading: direct(changeVideoPermission), chat: openVideoChat,
         review:videoBinding && video ? direct(()=>reviewScene('video',videoBinding)) : null,

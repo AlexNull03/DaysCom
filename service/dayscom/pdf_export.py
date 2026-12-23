@@ -68,7 +68,19 @@ def merge(data, edits, output):
                 elif entry["type"] == "text":
                     canvas.setFillColor(ink)
                     canvas.setFont("STSong-Light", entry["size"])
-                    for index, text in enumerate(entry["text"].splitlines()):
+                    lines=entry["text"].splitlines()
+                    if entry.get("w") and entry.get("h"):
+                        maximum=entry["w"]*width
+                        arranged=[]
+                        for line in lines:
+                            pending=""
+                            for char in line:
+                                if pending and pdfmetrics.stringWidth(pending+char,"STSong-Light",entry["size"])>maximum:
+                                    arranged.append(pending);pending=""
+                                pending+=char
+                            arranged.append(pending)
+                        lines=arranged[:max(1,int(entry["h"]*height/(entry["size"]*1.18)))]
+                    for index, text in enumerate(lines):
                         y = (1 - entry["y"]) * height - index * entry["size"] * 1.18
                         canvas.drawString(entry["x"] * width, y, text)
             canvas.save()

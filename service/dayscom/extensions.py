@@ -132,7 +132,10 @@ class Extensions:
                 answer = await parse_media(client, provider, remote, kind, source.name, mime, payload, question)
                 if epoch!=self.epoch or not isinstance(answer,str) or not answer.strip():
                     raise Failure('EMPTY_RESPONSE','当前任务没有可用文本。')
-                return {'text':answer[:20000]}
+                from .pdf_text import suspect_text
+                return {'text':answer[:20000], 'source':{'file':'provider_pdf','image':'provider_image','video':'provider_video'}[kind],
+                        **({'warning':'模型结果含疑似无效字符。可改用选页 PNG，让图片理解模型读取页面。'}
+                           if kind=='file' and suspect_text(answer) else {})}
         except Failure:
             raise
         except Exception as error:
@@ -148,17 +151,23 @@ async def parse_media(client, provider, remote, kind, filename, mime, payload, q
     if kind == 'image' and bailian and len(payload) > 10_000_000:
         raise Failure('RESOURCE_LIMIT', '百炼内联图片须在 10 MB 以内。')
     if kind == 'file' and bailian and provider['protocol'] == 'chat_completions':
-        artifact = await client.files.create(file=(filename, payload, mime), purpose='file-extract')
+        artifact = None
         try:
+            artifact = await client.files.create(file=(filename, payload, mime), purpose='file-extract')
             response = await client.chat.completions.create(model=remote, messages=[
                 {'role': 'system', 'content': instructions},
                 {'role': 'system', 'content': f'fileid://{artifact.id}'},
                 {'role': 'user', 'content': question},
             ], max_tokens=1600)
             return response.choices[0].message.content
+        except Exception as error:
+            if getattr(error,'status_code',None) in (400,404,422):
+                raise Failure('PDF_MODEL_REJECTED','所选百炼模型或业务端点不接受当前 PDF 文件接口。请更换模型，或使用页面 PNG + 图片理解。') from None
+            raise
         finally:
             try:
-                await client.files.delete(artifact.id, timeout=8)
+                if artifact is not None:
+                    await client.files.delete(artifact.id, timeout=8)
             except Exception:
                 pass
 

@@ -135,9 +135,9 @@ const mock = createServer(async (req, res) => {
     const actions = payload.messages.filter(m => m.role === 'tool');
     if (actions.length < 2) {
       const state = actions.length && JSON.parse(actions[0].content);
-      const action = !state ? {action:'observe',target:'',value:''} : {
-        action:'click', target:state.data.controls.find(item => item.target.endsWith(':展开详情')).target, value:'',
-      };
+      const button=state?.data?.controls.find(item=>item.target.endsWith(':展开详情'));
+      const action = !state ? {action:'observe',target:'',value:''} :
+        {action:'click_at',target:button.target,value:`${button.x},${button.y}`};
       event({ tool_calls: [{ index:0, id:'action-'+actions.length, type:'function',
         function:{name:'browser_action', arguments:JSON.stringify(action)} }] });
       event({},'tool_calls'); end(); return;
@@ -280,6 +280,10 @@ try {
   await get('模型与用途').click();
   await page.getByLabel('视频理解默认模型').selectOption({ label: '备用模型 · 本机联调服务 · API · 待确认能力' });
   await show('已保存视频理解默认模型。');
+  await get('高级').click();
+  await page.getByLabel('浏览器工具轮数上限').fill('2000');
+  await get('保存高级设置').click();
+  await show('已保存浏览器轮数上限。');
   await get('关闭').click();
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
@@ -465,7 +469,20 @@ try {
   await get('文本批注').click();
   await pdfLayer.click({ position: { x: 60, y: 200 } });
   await page.getByRole('textbox', { name: '批注内容' }).fill('Export annotation');
-  await get('插入文字').click();
+  await page.getByRole('textbox', { name: '批注内容' }).press('Control+Enter');
+  assert.equal(await page.locator('.annotation-handle').count(),8);
+  await get('折叠批注工具').click();
+  await show('当前模式 · 文本批注');
+  assert.equal(await page.getByLabel('批注控件').count(),0);
+  await get('展开批注工具').click();
+  const resizeHandle=page.locator('.annotation-handle.handle-se');
+  const handle=await resizeHandle.boundingBox();
+  const oldBox=await page.locator('.annotation-border').getAttribute('width');
+  await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x+handle.width/2+25,handle.y+handle.height/2+14,{steps:5});
+  await page.mouse.up();
+  assert.ok(Number(await page.locator('.annotation-border').getAttribute('width'))>Number(oldBox));
   await show('Export annotation');
   await page.locator('.reader-tools input[type=file]').setInputFiles(frame);
   await get('放大对象').click();
@@ -537,6 +554,8 @@ try {
   await get('打开网页对话').click();
   await page.getByRole('dialog', { name:'选择浏览器会话' }).getByRole('button', { name: '界面和工具联调' }).click();
   await page.getByLabel('AI 阅读界面').click();
+  await app.evaluate(({dialog})=>{global.approvalTitles=[];dialog.showMessageBox=async(_owner,details)=>{
+    global.approvalTitles.push(details.title || details.message);return {response:1};};});
   await page.getByLabel('Browser Use · 操作网页').click();
   assert.equal(await get('暂停 AI 使用').count(), 0);
   let popup = app.windows().find(candidate => candidate.url().endsWith('?floating=1')) ||
@@ -594,6 +613,9 @@ try {
   await popup.getByText('浏览器标签操作完成。',{exact:true}).waitFor();
   assert.equal(await page.locator('.web-tab').count(),2);
   assert.equal(await page.getByLabel('Browser Use · 操作网页').isChecked(),true);
+  const confirmations=await app.evaluate(()=>global.approvalTitles);
+  assert.ok(confirmations.includes('启用 Browser Use'));
+  assert.ok(!confirmations.some(t=>t?.includes('请求通过地址栏')));
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await get('加入书签').click();

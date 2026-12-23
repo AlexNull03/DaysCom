@@ -593,3 +593,21 @@ button[aria-pressed=true].icon-button { color:#aec7ff; background:#82a1ff25; }
   .workbench:not(.workbench--inspector):not(.hide-left) {grid-template-columns:var(--left-width) minmax(0,1fr);}
   .workbench.hide-left.workbench--inspector {grid-template-columns:minmax(0,1fr) var(--right-width);}
 }
+.reader-status { padding:3px 5px; border-bottom:1px solid var(--line); }
+.reader-status > :last-child { margin-inline-start:auto; }
+.reader-mode { padding:3px 8px; border:1px solid var(--line); border-radius:20px; color:var(--muted); font-size:12px; }
+.annotation-toolbar {padding:5px 0 8px; border-bottom:1px solid var(--line); }
+.drawing-view { cursor:default; }
+.drawing-text .pdf-layer,.annotation-edit { cursor:text; }
+.drawing-move .pdf-layer {cursor:grab;touch-action:none;}
+.drawing-move .pdf-layer:active {cursor:grabbing;}
+.annotation-border {fill:none;stroke:#6376e1;stroke-width:1.5;vector-effect:non-scaling-stroke;pointer-events:none;}
+.annotation-handle {fill:#fff;stroke:#6376e1;stroke-width:1.5;vector-effect:non-scaling-stroke;touch-action:none;}
+.annotation-handle.handle-n,.annotation-handle.handle-s{cursor:ns-resize;}
+.annotation-handle.handle-e,.annotation-handle.handle-w{cursor:ew-resize;}
+.annotation-handle.handle-nw,.annotation-handle.handle-se{cursor:nwse-resize;}
+.annotation-handle.handle-ne,.annotation-handle.handle-sw{cursor:nesw-resize;}
+.annotation-edit,.annotation-preview {font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;line-height:1.18;width:100%;height:100%;margin:0;padding:0;
+  border:0;resize:none;border-radius:0;background:transparent;white-space:pre-wrap;overflow-wrap:anywhere;}
+.annotation-edit {overflow:auto;box-shadow:none;outline:none;}
+.annotation-preview {overflow:hidden;}

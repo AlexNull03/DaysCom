@@ -16,6 +16,7 @@ from .extensions import Extensions, KINDS
 from .proactive import Proactive
 from .storage import Storage, identifier, now
 from .timeline import Timeline
+from .tool_diagnostics import hint
 from .scenes import Scenes
 from .tools import WRITES, ToolContext, ToolExecution, build_tools, delegate_tools
 from .workspace import preview, workspace_root
@@ -43,7 +44,7 @@ METHODS = {name: name.replace(".", "_") for name in (
     "profile.rename", "profile.delete", "provider.delete", "model.purpose", "model.quick", "model.delete",
     "model.save", "model.select", "chat.send", "chat.retry", "chat.stop", "tool.decide", "tool.audit",
     "workspace.action", "workspace.clear", "workspace.select", "video.revoke", "browser.complete", "media.complete",
-    "workspace.root", "media.target",
+    "workspace.root", "media.target", "advanced.save",
 )}
 
 
@@ -161,10 +162,21 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
         purposes = {item["kind"]: item["model_id"] for item in self.storage.rows("SELECT * FROM model_purpose")}
         purposes["chat"] = self.storage.pref("model")
         rights = {key:self.storage.pref(key) == 'on' for key in ('calendar.read','calendar.write','diary.read','diary.write','reader.read','video.read')}
-        return {**self.hello({}), 'rights':rights, "providers": providers, "models": models, "purposes": purposes,
+        return {**self.hello({}), 'rights':rights, "advanced":self.advanced(), "providers": providers, "models": models, "purposes": purposes,
                 "conversations": self.storage.rows("SELECT id,title,archived,updated FROM conversation ORDER BY updated DESC LIMIT 2000"),
                 "last_conversation": self.storage.pref("last_conversation"), "selected_model": self.chat_model(), "workspace": self.storage.pref("workspace"),
                 "runs": [{"id": run_id, "conversation_id": conv_id} for run_id, (_, conv_id) in self.runs.items()]}
+
+    def advanced(self):
+        raw=self.storage.pref("browser.max_turns") or "120"
+        return {"browser_turns":min(2000,max(8,int(raw))) if raw.isdecimal() and len(raw)<=4 else 120}
+
+    def advanced_save(self, params):
+        limit=params.get("browser_turns")
+        if type(limit) is not int or not 8<=limit<=2000:
+            raise Failure("INVALID_ARGUMENT","浏览器工具轮数上限须为 8 至 2000 的整数。")
+        self.storage.pref("browser.max_turns",str(limit))
+        return self.advanced()
 
     def conversation(self, params):
         return self.storage.one("SELECT * FROM conversation WHERE id=?", params["id"])
@@ -503,7 +515,8 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
             messages = [{"role": message["role"], "content": message["body"]} for message in history]
             if scan:
                 messages.append({"role":"user","content":"总结刚刚授权共享的场景。只依据相应子智能体实际查看的内容；不成功则说明原因。"})
-            async with client_for(provider) as client, asyncio.timeout(360):
+            browser_turns=self.advanced()["browser_turns"] if options["web"] else 8
+            async with client_for(provider) as client, asyncio.timeout(1800 if options["web"] else 360):
                 responses = provider["protocol"] == "responses"
                 adapter = OpenAIResponsesModel if responses else OpenAIChatCompletionsModel
                 settings = ModelSettings(
@@ -532,7 +545,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
                               model_settings=settings, tools=team)
                 context = ToolContext(self, run_id, options["mode"], options["online"], provider, client, code,
                                       self.epoch, web=options["web"], scene=options["scene"], conversation=conv_id,timeline=timeline)
-                run = Runner.run_streamed(agent, input=messages, context=context, max_turns=14 if options["web"] else 8,
+                run = Runner.run_streamed(agent, input=messages, context=context, max_turns=browser_turns,
                                           run_config=RunConfig(tracing_disabled=True))
                 try:
                     async for event in run.stream_events():
@@ -630,7 +643,8 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
         return self.tools.decide(params["approval_id"], params["approved"])
 
     def tool_audit(self, _):
-        return self.storage.rows("SELECT * FROM audit ORDER BY occurred DESC LIMIT 100")
+        return [{**r,"detail":hint(r["code"]) if r["code"]!="OK" else None} for r in
+                self.storage.rows("SELECT * FROM audit ORDER BY occurred DESC LIMIT 200")]
 
     def workspace_select(self, params):
         root = workspace_root(params["root"], self.storage.home)

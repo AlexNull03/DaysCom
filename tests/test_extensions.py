@@ -40,7 +40,7 @@ class ExtensionTest(unittest.IsolatedAsyncioTestCase):
     async def test_bailian_pdf_upload_reference_and_cleanup(self):
         provider = {'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'protocol': 'chat_completions'}
         self.assertTrue(transport_supports('file', provider, 'qwen-long'))
-        self.assertFalse(transport_supports('file', provider, 'qwen4-max'))
+        self.assertTrue(transport_supports('file', provider, 'manual-model-id'))
         client = AsyncMock()
         client.files.create.return_value = SimpleNamespace(id='file-fixture')
         reply = SimpleNamespace(message=SimpleNamespace(content='测试 PDF'))
@@ -53,3 +53,16 @@ class ExtensionTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Failure) as refusal:
             await self.app.extensions_media({'kind': 'audio'})
         self.assertEqual(refusal.exception.code, 'FEATURE_DISABLED')
+
+    async def test_bailian_manual_model_rejection_has_actionable_error_and_cleans_file(self):
+        provider={'base_url':'https://dashscope.aliyuncs.com/compatible-mode/v1','protocol':'chat_completions'}
+        remote=AsyncMock()
+        remote.files.create.return_value=SimpleNamespace(id='fixture-doc')
+        rejected=RuntimeError("remote payload should not surface")
+        rejected.status_code=400
+        remote.chat.completions.create.side_effect=rejected
+        with self.assertRaises(Failure) as thrown:
+            await parse_media(remote,provider,'manual-pdf-model','file','test.pdf','application/pdf',b'%PDF','test')
+        self.assertEqual(thrown.exception.code,'PDF_MODEL_REJECTED')
+        self.assertEqual(remote.chat.completions.create.await_args.kwargs['model'],'manual-pdf-model')
+        remote.files.delete.assert_awaited_once_with('fixture-doc',timeout=8)

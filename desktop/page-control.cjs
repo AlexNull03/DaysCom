@@ -10,10 +10,17 @@ function interact(request) {
     return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
       rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
   };
-  const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"]'))
+  const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
     .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item))).slice(0,80);
-  const controls = nodes.map((item,index) => ({ target: `${index + 1}:${label(item)}`, role: item.getAttribute('role') || item.tagName.toLowerCase() }));
+  const controls = nodes.map((item,index) => {
+    const r=item.getBoundingClientRect();
+    return {target:`${index+1}:${label(item)}`,role:item.getAttribute('role') || item.tagName.toLowerCase(),
+      x:Math.round((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2),
+      y:Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)};
+  });
   if (request.action === 'observe') {
+    // Kept in the isolated world, never on a page-owned DOM node.
+    globalThis.__dayscomView={nodes:new Map(controls.map((item,i)=>[item.target,nodes[i]])),token:request.observeId};
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let text = '', examined = 0;
     while (text.length < 7000 && walker.nextNode() && ++examined < 15000) {
@@ -22,23 +29,36 @@ function interact(request) {
         text += ' ' + walker.currentNode.textContent.trim().slice(0,500);
       }
     }
-    return { title: document.title.slice(0,160), text, controls };
+    return { title: document.title.slice(0,160), text, controls, viewport:{width:innerWidth,height:innerHeight} };
   }
   if (request.action === 'scroll') {
     scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
     return { scrolled: true };
   }
-  const element = nodes[controls.findIndex(item => item.target === request.target)];
-  if (!element || !label(element)) return { error: '目标已变化，请重新查看页面。' };
+  const observation=globalThis.__dayscomView;
+  const element=observation?.token===request.observeId?observation.nodes.get(request.target):null;
+  if (!element?.isConnected || !visible(element) || element.disabled ||
+      (label(element)!==request.target.slice(request.target.indexOf(':')+1)) ||
+      (!label(element) && !(request.action==='click_at' && element.matches('canvas')))) return { error: '目标已变化，请重新查看页面。' };
   // Never invoke forms or actions on pages with visible credential fields.
   if ([...document.querySelectorAll(privateField)].some(visible) ||
       sensitive.test([element.id, element.getAttribute('name'), element.getAttribute('autocomplete'), element.getAttribute('href')].join(' '))) {
     return { error: '请由用户在网页内手动完成登录及敏感操作。' };
   }
-  if (request.action === 'click') {
+  if (request.action === 'click' || request.action==='click_at') {
     if (element.matches('button[type=submit],form button:not([type]),a[download]') ||
-        (element.matches('a[href]') && (new URL(element.href).origin !== location.origin || element.target && element.target !== '_self'))) {
-      return { error: '表单提交、下载或跨站打开需要用户手动操作。' };
+        (element.matches('a[href]') && (!/^https?:$/.test(new URL(element.href).protocol) ||
+         element.target && element.target !== '_self'))) {
+      return { error: '敏感表单、下载或外部应用须手动操作。',code:'PERMISSION_DENIED' };
+    }
+    if (request.action==='click_at') {
+      const coords=/^(\d{1,5}),(\d{1,5})$/.exec(request.value);
+      if (!coords) return {error:'坐标须为 x,y。',code:'INVALID_ARGUMENT'};
+      const [x,y]=coords.slice(1).map(Number);
+      if (x>=innerWidth || y>=innerHeight || !element.contains(document.elementFromPoint(x,y))) {
+        return {error:'坐标没有命中所选控件，请重新观察。'};
+      }
+      return {point:{x,y}};
     }
     element.click();
   }
@@ -52,6 +72,8 @@ function interact(request) {
   } else return { error: '此控件不支持该操作。' };
   return { action: request.action, target: request.target };
 }
+
+const { randomUUID }=require('node:crypto');
 
 class PageControl {
   constructor(browser) {
@@ -69,18 +91,19 @@ class PageControl {
     const active = ['running','shared'].includes(this.state);
     if (command === 'read') this.read = !this.read;
     else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; }
+    else if (command === 'disable') { this.state = 'idle'; this.runId = null; }
     else if (command === 'start' && this.state === 'idle') this.state = 'running';
     else if (command === 'pause' && active) this.state = 'paused';
     else if (command === 'resume' && this.state === 'paused') this.state = 'running';
     else if (command === 'shared' && active) this.state = 'shared';
     else throw new Error('当前状态无法执行该操作。');
-    if (['read','start','stop'].includes(command)) {
+    if (['read','start','stop','disable'].includes(command)) {
       this.generation++;
       this.chromeGeneration++;
       this.viewed.clear();
     }
     if (command === 'resume') { this.task?.resolve(); this.task = null; }
-    if (command === 'stop') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
+    if (command === 'stop' || command==='disable') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
   }
 
   finish(runId) {
@@ -105,6 +128,9 @@ class PageControl {
 
   async run(request) {
     const started = Date.now();
+    if (!this.browser.bounds && this.state!=='paused') {
+      throw Object.assign(new Error('请返回 DaysCom 浏览器并关闭遮挡网页的应用面板，再尝试。'),{code:'BROWSER_NOT_VISIBLE'});
+    }
     if (this.state === 'paused' && this.runId === request.run_id) {
       let timer;
       let pending;
@@ -140,11 +166,16 @@ class PageControl {
       throw new Error('网页未显示，或用户已关闭／更改共享授权。');
     }
     const args = request.args;
-    if (!['observe','scroll','click','input','select','game_key'].includes(args.action)) throw new Error('未知操作。');
+    if (!['observe','scroll','click','click_at','input','select','game_key'].includes(args.action)) throw new Error('未知操作。');
     if (args.action === 'observe' ? !(approved.read || approved.chrome) || !current.read : !approved.chrome || !current.write) throw new Error('请检查网页读取和操作权限。');
-    if (args.action !== 'observe' && this.viewed.get(request.run_id)!==current.generation) throw new Error('标签或页面已变，请先用 observe 重新观察，再操作。');
+    const observation=this.viewed.get(request.run_id);
+    if (args.action !== 'observe' && observation?.generation!==current.generation) throw new Error('标签或页面已变，请先用 observe 重新观察，再操作。');
     const wc = tab.view.webContents;
-    if (wc.isLoading() || wc.getURL() !== tab.url) throw new Error('请等待网页加载完成。');
+    if (wc.isLoading() || wc.getURL() !== tab.url) {
+      const error=new Error('网页尚未加载完成。请等当前页面稳定后重新观察。');
+      error.code='PAGE_LOADING';
+      throw error;
+    }
     this.runId = request.run_id;
     this.browser.publish();
     if (args.action==='game_key') {
@@ -159,12 +190,26 @@ class PageControl {
       wc.sendInputEvent({type:'keyUp',keyCode:args.value});
       return {action:args.action,key:args.value};
     }
-    const code = `(${interact.toString()})(${JSON.stringify(args)})`;
+    const observeId=args.action==='observe'?randomUUID():observation.id;
+    const code = `(${interact.toString()})(${JSON.stringify({...args,observeId})})`;
     const result = await wc.executeJavaScriptInIsolatedWorld(999, [{ code }]);
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw Object.assign(new Error(result.error),{code:result.code || 'STALE_TARGET'});
+    if (args.action==='click_at') {
+      const latest=this.grant();
+      if (!latest?.write || latest.generation!==current.generation || latest.chromeGeneration!==current.chromeGeneration ||
+          this.browser.view?.webContents!==wc || this.runId!==request.run_id) throw new Error('页面已经切换，不执行点击。');
+      if (!this.browser.window.isFocused() && !this.browser.window.getChildWindows().some(w=>w.isFocused())) {
+        throw Object.assign(new Error('请激活 DaysCom 或其对话浮窗后再点击。'),{code:'BROWSER_NOT_VISIBLE'});
+      }
+      const scale=wc.getZoomFactor();
+      const at={x:Math.round(result.point.x*scale),y:Math.round(result.point.y*scale),button:'left',clickCount:1};
+      wc.sendInputEvent({type:'mouseDown',...at});
+      wc.sendInputEvent({type:'mouseUp',...at});
+      return {action:'click_at',target:args.target};
+    }
     if (args.action === 'observe') {
       if (this.grant()?.generation !== current.generation) throw new Error('读取中页面已变，请重新观察。');
-      this.viewed.set(request.run_id,current.generation);
+      this.viewed.set(request.run_id,{generation:current.generation,id:observeId});
     }
     return result;
   }
@@ -196,7 +241,7 @@ class PageControl {
   captureGrant(approved, runId) {
     const current=this.grant();
     if (!current?.read || approved.chromeGeneration!==current.chromeGeneration ||
-        current.generation!==approved.generation && this.viewed.get(runId)!==current.generation) {
+        current.generation!==approved.generation && this.viewed.get(runId)?.generation!==current.generation) {
       throw new Error('网页已变化，请重新观察后再提取。');
     }
     return current;

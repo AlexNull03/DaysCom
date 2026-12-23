@@ -2,6 +2,7 @@
 
 import json
 import re
+from .tool_diagnostics import hint
 
 
 class Timeline:
@@ -18,8 +19,16 @@ class Timeline:
         last = self.blocks[-1] if self.blocks else None
         if kind in ("text", "summary") and last and last["kind"] == kind and last.get("key") == key:
             last["text"] += text
-        elif len(self.blocks) < 100 or kind == "text":
+        elif len(self.blocks) < 160 or kind == "text":
             self.blocks.append({"kind": kind, "text": text, "name": name, "key": key, **extra})
+        elif kind in ("tool","diagnostic","evidence"):
+            index=next((i for i,b in enumerate(self.blocks) if b["kind"] in ("tool","diagnostic") and b.get("status")!="running"),None)
+            if index is None:
+                return None
+            old=self.blocks.pop(index)
+            if self.calls.get(old.get("key")) is old:
+                self.calls.pop(old.get("key"),None)
+            self.blocks.append({"kind":kind,"text":text,"name":name,"key":key,**extra})
         else:
             return None
         return self.blocks[-1]
@@ -59,7 +68,7 @@ class Timeline:
                         code = candidate
                 except (ValueError, AttributeError):
                     pass
-            block.update(status="failed" if code else "completed", code=code)
+            block.update(status="failed" if code else "completed", code=code, detail=hint(code) if code else None)
             return block
         return None
 

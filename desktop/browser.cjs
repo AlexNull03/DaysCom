@@ -38,6 +38,7 @@ class Browser {
     this.id = null;
     this.view = null;
     this.bounds = null;
+    this.binding = null;
     this.db = new DatabaseSync(path.join(dataDir, profile, 'browser.db'));
     this.db.exec(`CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY,kind TEXT,url TEXT,title TEXT,created INTEGER);
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT);`);
@@ -183,12 +184,7 @@ class Browser {
         if (!tab) throw new Error('请先创建标签页。');
         const url=address(value,engines[this.settings.engine] ?? this.settings.custom);
         if (!safeURL(url)) throw new Error('只允许 HTTP(S) 网页。');
-        const origin=new URL(url).origin;
-        if (!tab.url || new URL(tab.url).origin!==origin) {
-          const permitted=await dialog.showMessageBox(this.window,{type:'question', buttons:['取消','访问'],
-            defaultId:0,cancelId:0,message:'Agent 请求通过地址栏访问新站点',detail:origin+'\n'+value.slice(0,500)});
-          if (permitted.response!==1 || !check() || this.tabs.get(this.id)!==tab) throw new Error('已取消或目标已变化。');
-        }
+        if (!check() || this.tabs.get(this.id)!==tab) throw new Error('目标已变化。');
         this.navigate(tab,url,true);
         break;
       }
@@ -237,6 +233,13 @@ class Browser {
   async action(method, args) {
     const tab = this.tabs.get(this.id);
     const wc = tab?.view.webContents;
+    if (method==='bind') {
+      if (args.id!==null && (typeof args.id!=='string' || !/^[0-9a-f]{32}$/.test(args.id))) throw new Error('无效会话。');
+      if (this.binding!==args.id) {
+        this.binding=args.id;this.resetGrant();this.control.chromeGeneration++;
+      }
+      return this.snapshot();
+    }
     if (method === 'bounds') {
       const b = args.bounds;
       if (b && !['x','y','width','height'].every(key => Number.isFinite(b[key]))) throw new Error('页面大小无效。');
@@ -254,7 +257,7 @@ class Browser {
       case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.resetGrant(); this.id = args.id; } break;
       case 'control': {
         this.control.change(args.command);
-        if (['start','stop','read'].includes(args.command)) {
+        if (['start','stop','read','disable'].includes(args.command)) {
           const save=this.db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)');
           save.run('ai_read',this.control.read?'on':'off');
           save.run('ai_control',this.control.state==='idle'?'off':'on');

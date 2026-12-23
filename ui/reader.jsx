@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ImagePlus, Move, BookOpen, ChevronLeft, ChevronRight, Download, Eraser, FolderOpen, Minus, Pencil, Plus, Redo2,
+  ImagePlus, Move, BookOpen, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Download, Eraser, FolderOpen, Minus, Pencil, Plus, Redo2,
   Save, Type, Undo2, X,
 } from 'lucide-react';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
@@ -11,7 +11,14 @@ import { RecentMedia } from './recent-media';
 
 const colors = ['#da4644', '#4864c9', '#e5a62b', '#1e8762', '#25283b'];
 
-function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, notify, recover }) {
+const handles=['nw','n','ne','e','se','s','sw','w'];
+
+function bounds(item, dims) {
+  return item.type==='image' ? [item.x,item.y,item.w,item.h] :
+    [item.x,Math.max(0,item.y-item.size/dims.height),item.w || Math.min(1-item.x,.36),item.h || Math.min(.32,Math.max(.055,item.text.split('\n').length*item.size*1.25/dims.height))];
+}
+
+function Page({ doc, page, zoom, marks, draft, action, pointer, selected, editor, changeText, finishText, transform, continuous, notify, recover }) {
   const canvas = useRef(null), root = useRef(null);
   const [box, setBox] = useState(null);
   const [visible, setVisible] = useState(!continuous);
@@ -63,6 +70,38 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
     return [normalized(event.clientX, rect.left, rect.width), normalized(event.clientY, rect.top, rect.height)];
   }
   const things = draft?.page === page ? [...marks, draft] : marks;
+  const highlighted = editor?.page===page ? editor : things.find(item=>item.id===selected && ['image','text'].includes(item.type));
+  const rect=highlighted && bounds(highlighted,dimensions);
+  const [live,setLive]=useState(null);
+  const drag=useRef(null);
+  function beginResize(event,edge) {
+    event.stopPropagation();
+    event.preventDefault();
+    const svg=event.currentTarget.ownerSVGElement;
+    const frame=svg.getBoundingClientRect();
+    drag.current={edge,frame,x:event.clientX,y:event.clientY,rect,mark:highlighted,current:rect};
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function moveResize(event) {
+    if (!drag.current) return;
+    const {edge,frame,x,y,rect}=drag.current;
+    const [left,top,width,height]=rect;
+    const dx=(event.clientX-x)/frame.width,dy=(event.clientY-y)/frame.height;
+    const l=edge.includes('w')?Math.max(0,Math.min(left+width-.02,left+dx)):left;
+    const t=edge.includes('n')?Math.max(0,Math.min(top+height-.02,top+dy)):top;
+    const r=edge.includes('e')?Math.max(l+.02,Math.min(1,left+width+dx)):left+width;
+    const b=edge.includes('s')?Math.max(t+.02,Math.min(1,top+height+dy)):top+height;
+    drag.current.current=[l,t,r-l,b-t];
+    setLive(drag.current.current);
+  }
+  function endResize(commit) {
+    if (!drag.current) return;
+    const {mark,current}=drag.current;
+    drag.current=null;setLive(null);
+    if (commit) transform({...mark,x:current[0],y:Math.min(1,current[1]+(mark.type==='text'?mark.size/dimensions.height:0)),w:current[2],h:current[3]});
+  }
+  const [sx,sy,sw,sh]=live || rect || [0,0,0,0];
+  const editing=editor?.page===page;
   return <div className={`pdf-page drawing-${action}`} ref={root} data-page={page}
     style={{ width: dimensions.width * zoom, height: dimensions.height * zoom }}>
     <canvas aria-label={`PDF 第 ${page} 页`} ref={canvas} />
@@ -70,25 +109,57 @@ function Page({ doc, page, zoom, marks, draft, action, pointer, continuous, noti
       aria-label={`第 ${page} 页批注图层`}
       onPointerDown={event => {
         if (!box || action === 'view' || event.button !== 0) return;
+        if (action==='text') event.preventDefault();
         if (['ink','move'].includes(action)) event.currentTarget.setPointerCapture(event.pointerId);
-        pointer('down', page, point(event), event.target.dataset.mark);
+        const target=event.target.closest('[data-mark]')?.dataset.mark;
+        if (editing && action==='text') { finishText(true); return; }
+        pointer('down', page, point(event), target,dimensions);
       }}
       onPointerMove={event => {
         if (['ink','move'].includes(action) && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('move', page, point(event));
       }}
       onPointerUp={event => {
         if (['ink','move'].includes(action) && event.currentTarget.hasPointerCapture(event.pointerId)) pointer('up', page, point(event));
-      }} onPointerCancel={() => pointer('cancel', page)}>
-      {things.filter(item=>item.type!=='ocr').map(item => item.type === 'ink' ?
+      }} onPointerCancel={() => pointer('cancel', page)}
+      onDoubleClick={e=>{
+        const item=things.find(m=>m.id===e.target.closest('[data-mark]')?.dataset.mark&&m.type==='text');
+        if (item && action==='move') pointer('edit',page,null,item.id,dimensions);
+      }}>
+      {things.filter(item=>item.type!=='ocr' && item.id!==editor?.id).map(item => item.type === 'ink' ?
         <polyline key={item.id} data-mark={item.id} points={item.points.map(([x, y]) =>
           `${x * dimensions.width},${y * dimensions.height}`).join(' ')} fill="none" stroke={item.color}
           strokeWidth={item.width} strokeLinecap="round" strokeLinejoin="round" /> :
         item.type === 'image' ? <image key={item.id} data-mark={item.id} href={item.src} x={item.x*dimensions.width} y={item.y*dimensions.height}
           width={item.w*dimensions.width} height={item.h*dimensions.height} preserveAspectRatio="none"/> :
+        item.w ? <foreignObject key={item.id} data-mark={item.id} x={item.x*dimensions.width} y={bounds(item,dimensions)[1]*dimensions.height}
+          width={item.w*dimensions.width} height={item.h*dimensions.height}>
+          <div className="annotation-preview" data-mark={item.id} style={{color:item.color,fontSize:item.size}}>{item.text}</div>
+        </foreignObject> :
         <text key={item.id} fill={item.color} fontSize={item.size} data-mark={item.id}>
           {item.text.split('\n').map((line, index) => <tspan key={index} data-mark={item.id}
             x={item.x * dimensions.width} y={item.y * dimensions.height + index * item.size * 1.18}>{line}</tspan>)}
         </text>)}
+      {rect && <>
+        <rect className="annotation-border" x={sx*dimensions.width} y={sy*dimensions.height} width={sw*dimensions.width} height={sh*dimensions.height} />
+        {editing && <foreignObject x={sx*dimensions.width} y={sy*dimensions.height}
+          width={sw*dimensions.width} height={sh*dimensions.height}>
+          <textarea className="annotation-edit" aria-label="批注内容" autoFocus maxLength={500} spellCheck={false}
+            style={{color:editor.color,fontSize:editor.size}} value={editor.text} onChange={e=>changeText(e.target.value)}
+            onPointerDown={e=>e.stopPropagation()} onBlur={e=>{if (!e.relatedTarget?.closest('.annotation-handle')) finishText(true);}}
+            onKeyDown={e=>{
+              if (e.nativeEvent.isComposing) return;
+              if (e.key==='Escape' || e.key==='Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();e.stopPropagation();finishText(e.key!=='Escape');
+              }
+            }}/>
+        </foreignObject>}
+        {handles.map(edge=><circle key={edge} className={`annotation-handle handle-${edge}`}
+          cx={(sx+(edge.includes('w')?0:edge.includes('e')?sw:sw/2))*dimensions.width}
+          cy={(sy+(edge.includes('n')?0:edge.includes('s')?sh:sh/2))*dimensions.height}
+          r={4/Math.sqrt(zoom)} onPointerDown={e=>beginResize(e,edge)}
+          onPointerMove={moveResize} onPointerUp={e=>{e.stopPropagation();endResize(true);}}
+          onPointerCancel={()=>endResize(false)}/>)}
+      </>}
     </svg>
   </div>;
 }
@@ -123,7 +194,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       const current = await pdf.getPage(page);
       const content = await current.getTextContent();
       const recognized=layer.find(item=>item.type==='ocr' && item.page===page);
-      return { id:asset.id, page, pages:pdf.numPages, text:(recognized?recognized.words.map(word=>word.text).join(' '):content.items.map(item=>item.str).join(' ')).slice(0,12000),
+      return { id:asset.id, page, pages:pdf.numPages, source:recognized?'windows_ocr':'pdf_text_layer', text:(recognized?recognized.words.map(word=>word.text).join(' '):content.items.map(item=>item.str).join(' ')).slice(0,12000),
         annotations:layer.filter(m=>m.page===page && m.type!=='ocr').slice(0,100).map(({src,...item}) => item.type==='ink' ? {type:'ink',color:item.color,points:item.points.slice(0,3)} : item) };
     };
     return () => { reference.current = null; };
@@ -155,13 +226,13 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
   },[asset,pdf,page]);
 
   async function allowed() {
-    if (!dirty) return true;
+    if (!dirty && !text?.text.trim()) return true;
     return window.desktop.confirm('尚未保存的批注', '放弃本次未保存的批注？', '你可以取消此操作，然后点击保存批注。');
   }
   useEffect(()=>{
     guard.current=allowed;
     return ()=>{ if (guard.current===allowed) guard.current=null; };
-  },[guard,dirty]);
+  },[guard,dirty,text]);
 
   async function work(label, operation) {
     if (busy) return;
@@ -175,7 +246,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     onResource(next?.id || null);
     const marks = next?.layer ?? [];
     ink.current = null;
-    setDraft(null); setLayer(marks); setSaved(marks); setPast([]); setFuture([]);
+    setDraft(null); setText(null); select(''); setLayer(marks); setSaved(marks); setPast([]); setFuture([]);
     setPage(1); setPageInput('1'); setPdf(null); setAsset(next);
   }
   const open = () => work('正在打开…', async () => {
@@ -210,8 +281,18 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     else if (scroll && scroller.current) scroller.current.scrollTop = 0;
   }
 
-  function pointer(event, currentPage, point, id) {
+  function finishText(save) {
+    if (!text) return;
+    const previous=layer.find(m=>m.id===text.id);
+    if (save && text.text.trim() && JSON.stringify(previous)!==JSON.stringify(text)) {
+      apply(previous?layer.map(m=>m.id===text.id?text:m):[...layer,text]);
+    }
+    setText(null);
+  }
+
+  function pointer(event, currentPage, point, id, dimensions) {
     if (busy) return;
+    if (event==='edit') {const item=layer.find(m=>m.id===id&&m.type==='text'); if(item){select(id);setAction('text');setText(item);} return;}
     if (action === 'move') {
       if (event === 'down') {
         const mark = layer.find(m=>m.id===id && m.type!=='ink');
@@ -220,7 +301,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
         const {mark,point:start} = dragging.current;
         const x = Math.max(0,Math.min(1-(mark.w || 0),mark.x + point[0]-start[0]));
         const y = Math.max(0,Math.min(1-(mark.h || 0),mark.y + point[1]-start[1]));
-        apply(layer.map(m=>m.id === mark.id?{...m,x,y}:m));
+        if (x!==mark.x || y!==mark.y) apply(layer.map(m=>m.id === mark.id?{...m,x,y}:m));
         dragging.current = null;
       } else if (event === 'cancel') dragging.current = null;
       return;
@@ -230,8 +311,9 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       if (id) apply(layer.filter(mark => mark.id !== id));
     } else if (action === 'text' && event === 'down') {
       const original = layer.find(mark => mark.id === id && mark.type === 'text');
-      setText(original ?? { id: crypto.randomUUID(), type: 'text', page: currentPage, x: point[0],
-        y: point[1], size: 16, color, text: '' });
+      const mark=original ?? { id: crypto.randomUUID(), type: 'text', page: currentPage, x: Math.min(.60,point[0]),
+        y: Math.min(.88,point[1])+16/dimensions.height, w:.38,h:.1,size: 16, color, text: '' };
+      select(mark.id);setText(mark);
     } else if (action === 'ink') {
       if (event === 'down') {
         ink.current = { type: 'ink', id: crypto.randomUUID(), width, color, page: currentPage, points: [point] };
@@ -269,7 +351,9 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     await work('正在本机识别当前页…',async()=>{
       const current = await pdf.getPage(page);
       const text = await current.getTextContent();
-      if (text.items.some(item=>item.str?.trim())) throw new Error('当前页已有文字层，可直接使用。');
+      if (text.items.some(item=>item.str?.trim()) && !await window.desktop.confirm(
+        '重新识别本页画面', '当前页已有文字层。是否用本机 OCR 重新识别？',
+        '适用于复制出来是乱码的文档。识别结果存入独立批注层，不改动原文件。')) return;
       const canvas=document.createElement('canvas');
       const box=current.getViewport({scale:1});
       const viewport=current.getViewport({scale:Math.min(3,2400/Math.max(box.width,box.height))});
@@ -306,7 +390,7 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
     {busy && <p className="muted" role="status">{busy}</p>}
     {notice && <p className="text-ok" role="status">{notice}</p>}
     {pdf ? <>
-      <div className="reader-tools" aria-label="阅读控件">
+      <div className="reader-tools reader-status" aria-label="阅读主状态栏">
         <IconButton icon={ChevronLeft} label="上一页" disabled={page <= 1} onClick={() => jump(page - 1)} />
         <form onSubmit={e => { e.preventDefault(); jump(Number(pageInput)); }}>
           <input className="page-field" aria-label="页码" inputMode="numeric" value={pageInput} onChange={e => setPageInput(e.target.value)} />
@@ -319,13 +403,14 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
           setContinuous(!continuous);
           jump(page, true, !continuous);
         }}>{continuous ? '逐页翻页' : '连续滚动'}</button>
-        <button className="button button--small" aria-expanded={toolsVisible} onClick={()=>setToolsVisible(!toolsVisible)}>
-          {toolsVisible?'折叠批注工具':'展开批注工具'}</button>
+        <span className="reader-mode">当前模式 · {actions.find(item=>item[0]===action)?.[1]}</span>
+        <IconButton icon={toolsVisible?ChevronUp:ChevronDown} label={toolsVisible?'折叠批注工具':'展开批注工具'}
+          aria-expanded={toolsVisible} aria-controls="annotation-toolbar" onClick={()=>setToolsVisible(!toolsVisible)}/>
       </div>
-      {toolsVisible && <div className="reader-tools" aria-label="批注控件">
+      {toolsVisible && <div className="reader-tools annotation-toolbar" id="annotation-toolbar" aria-label="批注控件">
         {actions.map(([key, label, Icon]) => <button className="button button--small" aria-pressed={key === action}
-          key={key} type="button" onClick={() => setAction(key)}>{Icon && <Icon size={14} />}{label}</button>)}
-        <button className="button button--small" title="在 Windows 本机识别扫描页" disabled={!!busy || !!recognized} onClick={recognize}>识别本页文字</button>
+          key={key} type="button" onClick={() => {setAction(key);if(key==='view'||key==='ink'||key==='erase')select('');}}>{Icon && <Icon size={14} />}{label}</button>)}
+        <button className="button button--small" title="从当前页画面识别文字，使用 Windows 本机 OCR" disabled={!!busy} onClick={recognize}>{recognized?'重新识别本页':'识别本页文字'}</button>
         <button className="quiet-button" type="button" onClick={openServices}>文档解析设置</button>
         <input type="file" hidden accept="image/png,image/jpeg,image/webp" ref={file} onChange={e=>{insertImage(e.target.files[0]);e.target.value='';}}/>
         <button className="button button--small" onClick={()=>file.current.click()}><ImagePlus size={14}/>插入图片</button>
@@ -362,6 +447,8 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       <div className="pdf-scroll" ref={scroller}>
         {pages.map(number => <Page key={`${asset.id}/${continuous}/${number}/${refreshKey}`} doc={pdf} page={number} zoom={zoom}
           marks={layer.filter(mark => mark.page === number)} draft={draft} action={action} pointer={pointer}
+          selected={selected} editor={text} changeText={value=>setText(prev=>prev&&({...prev,text:value}))}
+          finishText={finishText} transform={mark=>text?.id===mark.id?setText(mark):apply(layer.map(item=>item.id===mark.id?mark:item))}
           notify={number => jump(number, false)} recover={setProblem} continuous={continuous} />)}
       </div>
     </> : <div className="video-empty"><BookOpen size={35} /><h1>阅读文档与图片</h1>
@@ -370,15 +457,5 @@ export default function Reader({ shown, epoch, allowOpen, guard, reference, onRe
       if (!await allowed()) return false;
       const next=await call('reopen',{id}); if (next) reset(next); return !!next;
     }}/>}
-    {text && <Modal title="文本批注" onClose={() => setText(null)}>
-      <form onSubmit={e => {
-        e.preventDefault();
-        if (!text.text.trim()) return;
-        apply([...layer.filter(mark => mark.id !== text.id), text]); setText(null);
-      }}>
-        <label>批注内容<textarea rows={4} value={text.text} maxLength={500} onChange={e => setText({ ...text, text: e.target.value })} /></label>
-        <div className="button-line justify-end"><button className="button button--primary" disabled={!text.text.trim()}>插入文字</button></div>
-      </form>
-    </Modal>}
   </section>;
 }

@@ -8,6 +8,8 @@ from agents import Agent, FunctionTool, ModelSettings, RunConfig
 
 from .errors import Failure, result
 from .providers import client_for, model_code, remote_error
+from .pdf_text import suspect_text
+from .tool_diagnostics import hint
 from .storage import identifier, now
 from .workspace import checked_execute, preview, workspace_root
 
@@ -58,11 +60,11 @@ DEFINITIONS = (
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
     Definition("browser_action", "在已挂载且已授权的当前网页读取或操作普通控件。先 observe 获取目标；切换标签或来源须重新授权。禁止操作登录、凭据和敏感行为。", "browser", {
-        "action": {"type":"string", "enum":["observe", "click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
+        "action": {"type":"string", "enum":["observe", "click", "click_at", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
         "target": {"type":"string", "description":"网页控件编号和名称，或 chrome_switch/chrome_move 的标签 ID；无目标时留空"},
-        "value": {"type":"string", "description":"普通文本、选项值、up/down；chrome_address 为地址或搜索词；chrome_move 为从 1 起的目标位置；game_key 仅共同使用时对用户聚焦的游戏画布发送 Up/Down/Left/Right/Space"},
+        "value": {"type":"string", "description":"click_at 填当前观察的网页坐标 x,y 且必须命中 target；地址栏填地址或搜索词；chrome_move 填从 1 起的位置；game_key 仅共同使用时发送方向键或空格"},
     }),
     Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
     Definition("video_analyze", "将挂载视频交给已配置的原生视频理解模型。允许任意合法范围，体积和处理时间受限。start_ms 和 end_ms 同为 -1 时分析完整文件。", "video_analyze", {
@@ -225,6 +227,9 @@ class ToolExecution:
         with db:
             db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?,?)",
                        (trace, now(), context.run_id, context.role, name, decision, code))
+        if context.timeline and decision in ("failed","rejected") and context.role!="主智能体":
+            context.timeline.append("diagnostic",name=name,key=trace,status="failed",code=code,
+                                    detail=hint(code),role=context.role)
 
     def root(self):
         configured = self.service.storage.pref("workspace")
@@ -259,6 +264,10 @@ class ToolExecution:
                 if not snapshot:
                     raise Failure('CONTEXT_REQUIRED', '请先把打开的文档挂载到当前会话。')
                 data = {k:snapshot[k] for k in ('page','text','name','annotations')}
+                data['source']='windows_ocr' if snapshot.get('source')=='windows_ocr' else 'pdf_text_layer'
+                if suspect_text(data['text']):
+                    data['text']=''
+                    data['warning']='当前文字层为空或含明显乱码；未确认页面内容。请使用 reader_pages 选该页 PNG，由图片模型视觉理解。'
             elif definition.operation in ('planner_query','planner_change'):
                 data = await self.planner(context, definition.operation, args, trace)
             elif definition.operation == "browser":
@@ -508,7 +517,10 @@ class ToolExecution:
             self.service.emit("browser.action", trace=trace, run_id=context.run_id, grant=grant, args=args)
             response = await asyncio.wait_for(future, 120)
             if not response.get("data"):
-                raise Failure("STALE_TARGET", response.get("reason") or "网页、权限或目标发生变化。")
+                code=response.get("code")
+                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT"):
+                    code="STALE_TARGET"
+                raise Failure(code, response.get("reason") or "网页、权限或目标发生变化。")
             return response["data"]
         except TimeoutError:
             raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None

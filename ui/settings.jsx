@@ -5,7 +5,7 @@ import { effortLabels } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
 import { ProfileSettings } from './panels';
 
-const tabs = { users: '本机用户', providers: '供应商', models: '模型与用途', services: '解析与搜索' };
+const tabs = { users: '本机用户', providers: '供应商', models: '模型与用途', services: '解析与搜索', advanced:'高级' };
 const purposeLabels = { chat: '主对话', search: '联网搜索', ...mediaKinds };
 const modelLabel = model => model.display_name || model.remote_id;
 
@@ -25,7 +25,25 @@ export default function Settings({ state, call, refresh, close, initial, focusPu
     {state.profile && tab === 'models' && <ModelPurposes state={state} call={call} refresh={refresh}
       focusPurpose={focusPurpose} providers={() => setTab('providers')} />}
     {state.profile && tab === 'services' && <Services call={call} />}
+    {state.profile && tab === 'advanced' && <Advanced state={state} call={call} refresh={refresh}/>}
   </Modal>;
+}
+
+function Advanced({state,call,refresh}) {
+  const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 120);
+  const [problem,fail]=useState(''),[saved,setSaved]=useState(false);
+  return <form className="settings-fields" onSubmit={async e=>{
+    e.preventDefault(); fail('');setSaved(false);
+    try {await call('advanced.save',{browser_turns:Number(limit)});await refresh();setSaved(true);}
+    catch(error){fail(error.message);}
+  }}>
+    <label>浏览器工具轮数上限<input required type="number" min="8" max="2000" step="1" value={limit}
+      onChange={e=>{setLimit(e.target.value);setSaved(false);}}/></label>
+    <p className="muted">对新一轮挂载浏览器的对话生效。上限 2000，不保证每轮达到；最长 30 分钟，模型上下文和计费限制仍适用，可随时停止。</p>
+    <button className="button button--primary" type="submit">保存高级设置</button>
+    {saved && <p className="text-ok" role="status">已保存浏览器轮数上限。</p>}
+    <ErrorNotice message={problem}/>
+  </form>;
 }
 
 function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
@@ -93,7 +111,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
         </select>
       </label>;
     })}
-    <p className="muted">原生文件理解目前接受 PDF。可选 Responses、OpenRouter 或中国内地百炼的 Qwen-Long／Qwen-Doc。列表没有对应模型时，在供应商中获取列表或补充官方标识。</p>
+    <p className="muted">PDF 可用 Responses、OpenRouter 或百炼兼容接口。你可以选任意已录入的百炼模型并声明它支持 PDF；实际以该模型和端点返回为准。看版式或文字乱码时，选页导出 PNG，使用「图片理解」模型。</p>
     <p className="muted">百炼可选 Qwen4-Max 进行实时联网和视频理解。其他模型如不返回搜索来源，应用会提示更换模型或另配检索服务。</p>
     <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>
     {feedback && <p className="text-ok" role="status">{feedback}</p>}
@@ -247,7 +265,7 @@ function Providers({ state, call, refresh }) {
           </div></fieldset>
           <div className="inline-status"><ChevronsUpDown size={15} />
             {model.efforts.length || model.context_limit || model.temperature_supported || model.capabilities?.length ? '证据：用户声明。' : '能力状态：未验证。'}
-            视频需支持 video_url。PDF 目前支持 Responses、OpenRouter 文件输入及百炼 Qwen-Long。
+            视频需支持 video_url。百炼 PDF 需模型与端点支持 file-extract 文件上传及 fileid 引用。
           </div>
           <div className="button-line">
             <button className="button" disabled={busy} onClick={() => work(() => saveModel(false))}>保存模型</button>

@@ -25,7 +25,8 @@ class TimelineTest(unittest.TestCase):
         timeline = Timeline()
         timeline.accept(Obj(type="raw_response_event", data=Obj(type="response.reasoning_summary_text.delta", delta="private")))
         self.assertEqual(timeline.blocks, [])
-        for i in range(105):
-            timeline.append("tool", name="step", key=str(i))
+        for i in range(240):
+            timeline.append("tool", name="step", key=str(i), status="completed")
         timeline.append("text", text="结尾")
+        self.assertEqual(timeline.blocks[-2]["key"],"239")
         self.assertEqual(timeline.blocks[-1]["text"], "结尾")

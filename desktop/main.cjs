@@ -43,7 +43,7 @@ else if (app.isPackaged && existsSync(path.join(path.dirname(app.getPath('exe'))
 }
 
 const methods = new Set([
-  'proactive.list', 'proactive.tick', 'proactive.set', 'scene.update', 'scene.scan',
+  'proactive.list', 'proactive.tick', 'proactive.set', 'scene.update', 'scene.scan', 'advanced.save',
   'extensions.list','extensions.save',
   'memory.sources', 'memory.commit', 'memory.list', 'memory.edit',
   'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
@@ -89,7 +89,8 @@ function notify(value) {
     const owner = bridge;
     const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
     if (!browser || value.epoch !== profileEpoch) { reply({ failed: true }); return; }
-    browser.control.run(value).then(data => reply({ data })).catch(error => reply({ failed: true, reason: error.message }));
+    browser.control.run(value).then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
+      reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' }));
     return;
   }
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
@@ -373,14 +374,17 @@ if (!app.requestSingleInstanceLock()) {
         const observations={};
         try { if (reported.video) observations.video=video.snapshot(reported.video,epoch); } catch {}
         try { if (reported.reader) observations.reader={...reported.reader,name:reader.get(reported.reader.id,epoch).name}; } catch {}
-        if (reported.browser && browser?.view) observations.browser=browser.control.grant();
+        if (reported.browser && browser?.view && browser.binding===params.contexts?.browser) observations.browser=browser.control.grant();
         params={...params,observations};
       }
       if (method === 'chat.send' || method === 'chat.retry' || method==='scene.scan') {
         if (epoch!==profileEpoch) return {ok:false,error:{code:'STALE_PROFILE',message:'会话已切换。'}};
         const context = params.video ? video.snapshot(params.video, epoch) : null;
         const reading = params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
-        const web = params.web && browser?.bounds ? browser.control.grant() : null;
+        const web = params.web && browser?.binding===params.id ? browser.control.grant() : null;
+        if (method==='scene.scan' && params.source==='browser' && !web?.read) {
+          return {ok:false,error:{code:'CONTEXT_REQUIRED',message:'请先显示已挂载的网页并打开 AI 阅读共享。'}};
+        }
         return bridge.send(method, { ...params, video: context, web, reading }, epoch);
       }
       const deletingActive = method === 'profile.delete' && params.id === profileId && epoch === profileEpoch && params.confirmed === true;

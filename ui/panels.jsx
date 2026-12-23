@@ -196,6 +196,7 @@ export function Audit({ log, close }) {
     {log.length ? <ul className="audit-list">{log.map(entry => <li key={entry.id}>
       <strong>{entry.tool}</strong><small>{shortDate(entry.occurred)} · {entry.role}</small>
       <code>{entry.code}</code>
+      {entry.detail && <p className="muted">{entry.detail}</p>}
     </li>)}</ul> : <p className="muted">还没有工具操作。</p>}
   </Modal>;
 }
@@ -216,9 +217,10 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       {web && <section className="inspector-section">
         <h3>网页权限</h3>
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
-        <label className="check-label"><input type="checkbox" checked={web.control !== 'idle'} disabled={!web.current}
-          onChange={() => web.change(web.control === 'idle' ? 'start' : 'stop')} />Browser Use · 操作网页</label>
+        <label className="check-label"><input type="checkbox" checked={!!web.control && web.control !== 'idle'}
+          onChange={() => web.change(web.control === 'idle' ? 'start' : 'disable')} />Browser Use · 操作网页</label>
         <p>可操作地址栏、搜索和标签页。开关跨标签保留；页面变更后需重新观察控件。请在网页内手动登录。</p>
+        {!web.bound && <p>先选择会话，开启的权限才会用于该对话。</p>}
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!web.current} onClick={web.chat}>打开网页对话</button>
           {web.review && <button className="button button--small" onClick={web.review}>共享并总结</button>}
