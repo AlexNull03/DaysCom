@@ -12,7 +12,7 @@ MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_TEXT = 20_000
 TEXT = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".css", ".py", ".js", ".ts", ".sh", ".ps1", ".bat", ".cmd"}
 RICH = {".docx", ".pptx", ".pdf"}
-PRIVATE = {".git", "key", "keys", "dev_prompts", "user-data", "profiles-v1", "node_modules",
+PRIVATE = {".git", "key", "keys", "dev_prompts", "src.kimi", "user-data", "profiles-v1", "node_modules",
            "credentials.json", "secrets.json", ".ssh", ".aws", ".codex"}
 CERTIFICATES = {".pem", ".key", ".pfx", ".p12", ".cer", ".crt", ".jks", ".sqlite", ".sqlite3", ".db"}
 DEVICE = re.compile(r"^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)", re.I)

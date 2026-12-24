@@ -178,6 +178,7 @@ export default function App() {
   }
 
   function clearChat() {
+    setMode('ask');
     R.current = null;
     setCurrent(null);
     setRows([]);
@@ -191,6 +192,7 @@ export default function App() {
     if (save) await persistDraft();
     const data = await call('conversation.messages', { id, activate:true });
     if (seq !== R.switchId) return;
+    if (R.current !== id) setMode('ask');
     R.current = id;
     R.follow = true;
     setAway(false);
@@ -415,7 +417,7 @@ export default function App() {
     if (event.action === 'draft') setLocalDraft(event.body || '');
     if (event.action === 'send' && event.body?.trim()) {
       setLocalDraft(event.body);
-      void submit({ mode: 'ask' });
+      void submit({});
     }
     if (event.action === 'stop' && activeRun) call('chat.stop', { run_id: activeRun.id }).catch(display);
   };
@@ -459,7 +461,16 @@ export default function App() {
     setWeb(unwrap(response));
   }
   async function changeMode(value) {
-    setMode(value);
+    if (value === mode) return;
+    const id = R.current, epoch = R.epoch;
+    if (value === 'free' && !await window.desktop.confirm('自由执行授权',
+      '允许本会话在已授权范围内直接执行工具？',
+      'AI 可以点击网页、操作标签、读写已授权的日程和 AI 日记，移动、覆盖或永久删除工作区文件。网页截图、文档、视频、记忆原文及工作区内容可能发送到所配置的模型和联网服务，可能产生费用。外部内容可能误导模型。\n\n仅对当前会话生效，不逐项询问。切换会话后新消息恢复禁止执行。已启动的任务可用停止回复中止。')) return;
+    if (R.current !== id || R.epoch !== epoch) return;
+    if (activeRun && (value === 'ask' || mode === 'free')) {
+      await call('chat.stop', {run_id:activeRun.id}, epoch);
+    }
+    if (R.current === id && R.epoch === epoch) setMode(value);
   }
   function updateWeb(next) {
     setWeb(next);
@@ -510,7 +521,7 @@ export default function App() {
     if (!id || !configured) { if (!configured) showModelSettings(); return; }
     if (!await window.desktop.confirm('共享并总结', '让对应子智能体了解当前内容？',
       '会发送当前会话资料与获准的场景内容给已配置模型，可能产生费用。发送原始文件或请求外部搜索时仍会确认。')) return;
-    const payload={source,id,model_id:model.id,effort:model.effort,mode:'ask',online};
+    const payload={source,id,model_id:model.id,effort:model.effort,mode:id===current?mode:'ask',online};
     if (source==='reader') {
       await call('planner.permission',{key:'reader.read',enabled:true});
       payload.reading=await readerReference.current?.();

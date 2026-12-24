@@ -73,7 +73,7 @@ class Extensions:
             if url.scheme!='https' or not url.hostname or url.username or url.password or url.fragment:
                 raise Failure('INVALID_ARGUMENT','请提供已获准的公开 HTTPS 网址。')
         address,secret=self.integration(name)
-        await self.tools.emit_approval(context,trace,'使用 '+name,{'query':value,'external':address})
+        await self.tools.authorize(context,trace,'使用 '+name,{'query':value,'external':address})
         if self.integration(name)!=(address,secret):
             raise Failure('STALE_TARGET','服务已更换。')
         headers={'Authorization':'Bearer '+secret}

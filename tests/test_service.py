@@ -108,9 +108,35 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sample.txt", logs)
         self.assertNotIn("externally changed", logs)
 
+    async def test_authorized_workspace_modes_and_isolation(self):
+        await self.call("workspace.select", root=str(self.files))
+        self.app.runs["run"] = asyncio.current_task(), "test"
+        self.addCleanup(self.app.runs.clear)
+        ctx = ToolContext(self.app, "run", "ask", False, {"base_url":"https://fixture.example"},
+                          None, "test", self.app.epoch)
+        tools = {t.operation:t for t in DEFINITIONS}
+        async def invoke(action, **args):
+            return await asyncio.wait_for(self.app.tools.invoke(ctx, tools[action], args), 5)
+
+        sample = self.files / "mode-test.txt"
+        sample.write_text("original", encoding="utf8")
+        denied = await invoke("delete", path=sample.name)
+        self.assertEqual(denied["error"]["code"], "PERMISSION_DENIED")
+        self.assertTrue(sample.exists())
+        ctx.mode = "free"
+        self.assertTrue((await invoke("write", path=sample.name, overwrite=True, text="changed"))["ok"])
+        self.assertEqual((await invoke("read", path=sample.name))["data"]["text"], "changed")
+        self.assertTrue((await invoke("move", path=sample.name, destination="moved.txt"))["ok"])
+        self.assertTrue((await invoke("delete", path="moved.txt"))["ok"])
+        self.assertFalse((self.files / "moved.txt").exists())
+        self.assertFalse((await invoke("read", path="../other.txt"))["ok"])
+        ctx.allow_files = False
+        self.assertEqual((await invoke("list",path="."))["error"]["code"], "PERMISSION_DENIED")
+        self.assertFalse(any(event["event"]=="approval" for event in self.events))
+
     async def test_rich_outputs_reopen_and_private_paths_are_excluded(self):
         root = workspace_root(str(self.files), self.app.storage.home)
-        for name in ("../a.txt", "key/test.txt", ".env", "nul.txt", "dir/a.txt:stream", "roaming//notes"):
+        for name in ("../a.txt", "src.kimi/test.txt", "key/test.txt", ".env", "nul.txt", "dir/a.txt:stream", "roaming//notes"):
             with self.subTest(name=name), self.assertRaises(Failure):
                 target(root, name)
         for ext in (".docx", ".pptx", ".pdf", ".txt"):

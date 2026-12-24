@@ -10,7 +10,7 @@
 
 - 阅读支持本地 PDF、图片与 UTF-8 文本。Office 转换需要 LibreOffice 的 soffice 在 PATH 中。扫描页识别依赖 Windows OCR 语言包和本机脚本执行策略。
 - 视频支持本地播放、保存画面与导出片段。可选用已声明原生能力的模型处理用户手动选择的媒体文件。
-- 浏览器使用独立 Chromium 视图。AI 读取和操作按页面分别开启，执行前可拒绝，控制条可暂停、结束或确认共同使用。
+- 浏览器使用独立 Chromium 视图。在右栏选择会话、开启 Browser Use，再在输入栏选择询问执行或自由执行。可按图片说明、链接或截图定位入口，控制条可暂停和终止。
 - 日记可按日期浏览及恢复历史修订。日程提醒与主动计划仅在应用运行时检查。主动调用模型会产生供应商费用，请根据需要开启。
 - 本地服务支持生成待审代码并写入授权工作区。命令隔离执行、完整 Browser Use、真实供应商端到端能力、安装升级和跨机兼容性仍待验收。
 
@@ -45,7 +45,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-创建本机用户后，从左栏底部打开「设置 → 供应商」。添加供应商，核对服务地址，再通过本机窗口录入 API Key。获取模型列表或手填模型标识后，可为模型设置展示名。进入「模型与用途」选择主对话、搜索和媒体默认模型并勾选快捷候选。输入框里的「模型」用于切换当前对话模型。MinerU 等外部服务在「设置 → 解析与搜索」。工具向模型服务提交资料前会显示目的地并等待确认。
+创建本机用户后，从左栏底部打开「设置 → 供应商」。添加供应商，核对服务地址，再通过本机窗口录入 API Key。获取模型列表或手填模型标识后，可为模型设置展示名。进入「模型与用途」选择主对话、搜索和媒体默认模型并勾选快捷候选。输入框里的「模型」用于切换当前对话模型。MinerU 等外部服务在「设置 → 解析与搜索」。询问执行会逐项展示提交请求。选择自由执行并确认风险后，当前会话可直接向配置的服务发送已授权资料，并可覆盖、移动或永久删除工作区文件。切换会话后的新消息恢复禁止执行。
 
 右栏「当前场景」用于查看会话关联、模型和权限。文件与语音任务、工具记录和数据导入导出集中在顶栏「操作」，也可按 Ctrl K 查找。
 
@@ -60,13 +60,13 @@ npm.cmd run test:desktop
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.7**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.7 修订规范](doc/0.1.7%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
+当前开发版为 **0.1.8**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.8 修订规范](doc/0.1.8%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
 
-三个 Windows 分发形态：`DaysCom-0.1.7-Setup.exe` 安装到当前用户，`DaysCom-0.1.7-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.7.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
+三个 Windows 分发形态：`DaysCom-0.1.8-Setup.exe` 安装到当前用户，`DaysCom-0.1.8-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.8.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.7/DaysCom.exe).Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.8/DaysCom.exe).Path
 node tests/desktop.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive

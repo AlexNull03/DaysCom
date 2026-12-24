@@ -98,9 +98,53 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         rejected=json.loads(await tools['video_analyze'].on_invoke_tool(wrapper,'{}'))
         self.assertEqual(rejected['error']['code'],'PERMISSION_DENIED')
         with patch.object(self.app.tools,'emit_approval',new_callable=AsyncMock) as approve:
-            for s in [('v','m'),('v','m'),('v','new-model')]:
-                await self.app.tools.consent_media(scope,'a','素材',{'query':'时间范围'},s)
+            await self.app.tools.authorize(scope,'a','发送素材',{'query':'片段'})
+            approve.assert_not_awaited()
+            scope.mode='execute'
+            await self.app.tools.authorize(scope,'b','发送素材',{})
+            await self.app.tools.authorize(scope,'c','发送素材',{})
             self.assertEqual(approve.await_count,2)
-            self.app.tools.finish('r')
-            await self.app.tools.consent_media(scope,'b','素材',{'query':'时间范围'},('v','m'))
-            self.assertEqual(approve.await_count,3)
+
+    async def test_browser_modes_and_blank_tab_capture(self):
+        self.app.runs['r']=(asyncio.current_task(),self.cid)
+        grant={'chrome':True,'read':False,'id':'blank'}
+        ctx=ToolContext(self.app,'r','ask',False,{},None,'fixture',self.app.epoch,web=grant,conversation=self.cid)
+        def deliver(event):
+            self.events.append(event)
+            if event["event"]=='browser.action':
+                self.app.browser_complete({'trace':event["trace"],'data':{'ok':True}})
+            if event["event"]=='media.request':
+                self.app.media_complete({'trace':event["trace"],'data':{'path':'fixture','evidence':'a.png'}})
+        self.app.broadcast=deliver
+        action=dict(action='chrome_address',target='',value='https://example.org/')
+        with patch.object(self.app.tools,'emit_approval',new_callable=AsyncMock) as confirm:
+            with self.assertRaises(Failure) as err:
+                await self.app.tools.browser(ctx,action,'1')
+            self.assertEqual(err.exception.code,'PERMISSION_DENIED')
+            self.assertEqual(self.events,[])
+            ctx.mode='execute'
+            await self.app.tools.browser(ctx,action,'2')
+            confirm.assert_awaited_once()
+            ctx.mode='free'
+            await self.app.tools.browser(ctx,action,'3')
+            await self.app.tools.scene_capture(ctx,dict(source='browser',format='png',start=-1,end=-1,question=''),'4')
+            confirm.assert_awaited_once()
+            ctx.web=None
+            with self.assertRaises(Failure):
+                await self.app.tools.browser(ctx,action,'5')
+
+    def test_click_evidence_is_current_and_ordered(self):
+        from dayscom.browser_evidence import BrowserEvidence
+        proof=BrowserEvidence("请点一下试试","free")
+        self.assertIn("没有可核实",proof.answer("点进去了！"))
+        proof.record("browser",{"action":"observe"},"OK")
+        proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
+        self.assertNotIn("Flash",proof.answer("Flash 无法运行"))
+        proof.record("browser",{"action":"visual_click"},"OK")
+        self.assertIn("还没有",proof.answer("已落子"))
+        proof.record("browser",{"action":"observe"},"OK")
+        self.assertIn("需要新的",proof.answer("已落子"))
+        proof.record("scene_capture",{"source":"browser","format":"png","question":"结果"},"OK")
+        self.assertEqual(proof.answer("已落子"),"已落子")
+        proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
+        self.assertIn("最后一次点击未完成",proof.answer("已经打开并落子"))

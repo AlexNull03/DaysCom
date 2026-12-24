@@ -171,7 +171,7 @@ export function Workspace({ state, call, refresh, close }) {
       {content.type === 'read' && <><pre>{content.data.text}</pre>{content.data.truncated && <p>显示内容已截断。</p>}
         {content.data.note && <p className="muted">{content.data.note}</p>}</>}
     </div>}
-    <p className="muted">智能体访问目录前需要你的确认。提问模式只能申请读权限。</p>
+    <p className="muted">禁止执行只能申请读取。询问执行逐项确认。自由执行可直接读取、覆盖、移动或永久删除工作区文件。</p>
     <ErrorNotice message={problem} />
   </Modal>;
 }
@@ -219,7 +219,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
         <label className="check-label"><input type="checkbox" checked={!!web.control && web.control !== 'idle'}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'disable')} />Browser Use · 操作网页</label>
-        <p>可操作地址栏、搜索和标签页。开关跨标签保留；页面变更后需重新观察控件。请在网页内手动登录。</p>
+        <p>开关跨标签保留。禁止执行只查看，询问执行逐次确认，自由执行可连续点击、切页并将截图发送给所选模型。登录请手动完成。</p>
         {web.control==='running' && <button className="button button--small" onClick={web.share}>与 AI 一起操作画布</button>}
         {!web.bound && <p>先选择会话，开启的权限才会用于该对话。</p>}
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>
@@ -230,7 +230,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       {video && <section className="inspector-section">
         <label className="check-label"><input type="checkbox" disabled={!video.asset} checked={video.reading}
           onChange={event => video.changeReading(event.target.checked)} />允许读取提问时的播放位置</label>
-        <p>播放位置不等于已观看。发送画面前会显示目标模型；自由执行下可以一次确认本轮同一视频与模型。</p>
+        <p>播放位置不等于已观看。自由执行可直接把已共享的视频发送给配置的模型。</p>
 
         <button className="inspector-row" disabled={!video.asset} type="button" onClick={video.select}>
           <MessageSquare size={16} /><span className="ellipsis">{video.bound?.title || '未选择'}</span><small>选择会话</small>

@@ -147,6 +147,7 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
         search = self.model("search", "search-code", "展示搜索名")
         self.app.model_purpose({"kind": "search", "id": search["id"], "declared": True})
         self.app.model_purpose({"kind": "video", "id": video["id"], "declared": True})
+        self.app.runs["test"] = (None, "fixture")
         scope = ToolContext(self.app, "test", "ask", True, {"id": "chat"}, None, chat["remote_id"], self.app.epoch)
         with patch.object(self.app.tools, "emit_approval", new_callable=AsyncMock), \
              patch("dayscom.tools.client_for", return_value=AsyncMock()) as factory, \

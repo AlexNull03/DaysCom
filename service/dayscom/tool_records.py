@@ -5,7 +5,7 @@ import re
 ARG_ENUMS={"action","format","source","kind","service"}
 ARG_VALUES={"start","end","start_ms","end_ms","marks","overwrite","pages","cursor","day","zone"}
 OUT_VALUES={"range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source",
-            "warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height"}
+            "hit","frame","warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height"}
 ERROR_KEYS={"code","stage","retryable"}
 
 def safe_text(value, limit=400):
@@ -41,7 +41,7 @@ def public_args(name, raw):
             out[key]=value
         elif key in ARG_VALUES:
             out[key]=scalar(value)
-        elif key=="value" and data.get("action") in ("canvas_click","click_at") and isinstance(value,str) and re.fullmatch(r"\d{1,5},\d{1,5}",value):
+        elif key=="value" and data.get("action") in ("canvas_click","visual_click","click_at") and isinstance(value,str) and re.fullmatch(r"\d{1,5},\d{1,5}",value):
             out["value"]=value
         elif key in ("target","path","destination","text","value","question","input","query","payload","id"):
             out[key]="[内容未保留]" if value else ""

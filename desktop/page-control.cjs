@@ -4,42 +4,86 @@ function interact(request) {
   const privateField = 'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[autocomplete="username"]';
   const sensitiveContext = item => item.matches(privateField) ||
     !!item.closest('form:has(' + privateField + '),[role="form"]:has(' + privateField + ')');
-  const label = item => (item.getAttribute('aria-label') || item.innerText || item.placeholder || item.title || '').trim().slice(0,90);
+  const privateText = /(?:账号|帳號|帐号|用户[名号]|手机号|邮箱|我的账户|我玩过的)|\d{7,}|[\w.+-]+@[\w.-]+\.[a-z]+/i;
+  const label = item => [item.getAttribute('aria-label'),item.innerText,item.placeholder,item.title,
+    item.querySelector('img[alt]')?.alt].find(s=>s?.trim())?.trim().slice(0,90) || '';
+  const link = item => item.matches('a[href]') ? item.href : '';
+  const ordinaryLink = item => {
+    if (!item.matches('a[href]') || !item.getAttribute('href')?.trim() || item.hasAttribute('download')) return false;
+    try {
+      const url=new URL(item.href);
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password &&
+        !sensitive.test(decodeURIComponent(url.href)) && (!item.target || ['_self','_blank'].includes(item.target)) &&
+        (label(item) || (url.origin===location.origin && !url.search && !url.hash && url.pathname!==location.pathname));
+    } catch { return false; }
+  };
+  const safeButton = el => !el.closest('form,[contenteditable],a[download]') &&
+    !el.matches(':disabled,[aria-disabled=true],button[type=submit]') &&
+    !sensitive.test([el.id,el.getAttribute('name'),label(el),link(el)].join(' ')) &&
+    !privateText.test(label(el)) && (ordinaryLink(el) || (el.matches('button,[role=button]') && !el.closest('a') && !!label(el)));
+  const signature = el => JSON.stringify([link(el),el.target,label(el),el.id]);
+  const frozenTarget = el => {
+    const box=el.getBoundingClientRect();
+    return JSON.stringify([signature(el),box.x,box.y,box.width,box.height]);
+  };
   const visible = item => {
     const rect = item.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
+    return item.checkVisibility({opacityProperty:true,visibilityProperty:true}) && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
       rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
   };
+  // Keep references inside this isolated document. A replaced link is not the same target.
+  if (request.action==='freeze') {
+    const targets=new Map();
+    for (const el of document.querySelectorAll('a[href],button,[role=button]')) {
+      if (visible(el) && safeButton(el)) targets.set(el,frozenTarget(el));
+      if (targets.size>=500) break;
+    }
+    globalThis.__dayscomShot={id:request.observeId,targets};
+    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY};
+  }
+  if (request.action==='hit') {
+    const node=document.elementFromPoint(request.x,request.y);
+    const el=node?.closest('a[href],button,[role=button]');
+    if (!el) return false;
+    const shot=globalThis.__dayscomShot;
+    if (document.querySelector(privateField) || !safeButton(el) || !visible(el)) return 'blocked';
+    if (shot?.id!==request.observeId || shot.targets.get(el)!==frozenTarget(el)) return 'changed';
+    return 'control';
+  }
   const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
-    .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item))).slice(0,80);
+    .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item)) && !privateText.test(label(item)))
+    .filter(item=>request.action!=='observe' || !request.value || label(item).toLowerCase().includes(request.value.toLowerCase()))
+    .slice(0,160);
   const controls = nodes.map((item,index) => {
     const r=item.getBoundingClientRect();
-    return {target:`${index+1}:${label(item)}`,role:item.getAttribute('role') || item.tagName.toLowerCase(),
+    return {target:`${index+1}:${label(item)}`,...(ordinaryLink(item) && !label(item)?{hint:'无文字站内链接，按截图位置核对'}:{}),role:item.getAttribute('role') || item.tagName.toLowerCase(),
       x:Math.round((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2),
       y:Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)};
   });
   if (request.action === 'observe') {
     // Kept in the isolated world, never on a page-owned DOM node.
-    globalThis.__dayscomView={nodes:new Map(controls.map((item,i)=>[item.target,nodes[i]])),token:request.observeId};
+    globalThis.__dayscomView={nodes:new Map(controls.map((item,i)=>[item.target,{node:nodes[i],signature:signature(nodes[i])}])),token:request.observeId};
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let text = '', examined = 0;
     while (text.length < 7000 && walker.nextNode() && ++examined < 15000) {
       const el = walker.currentNode.parentElement;
       if (el && !el.closest('script,style,form,input,textarea,select,[contenteditable]') && visible(el)) {
-        text += ' ' + walker.currentNode.textContent.trim().slice(0,500);
+        const part=walker.currentNode.textContent.trim().slice(0,500);
+        if (!privateText.test(part)) text += ' ' + part;
       }
     }
-    return { title: document.title.slice(0,160), text, controls, viewport:{width:innerWidth,height:innerHeight} };
+    return { title: privateText.test(document.title)?'标题含个人信息':document.title.slice(0,160), text, controls, viewport:{width:innerWidth,height:innerHeight} };
   }
   if (request.action === 'scroll') {
     scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
     return { scrolled: true };
   }
   const observation=globalThis.__dayscomView;
-  const element=observation?.token===request.observeId?observation.nodes.get(request.target):null;
-  if (!element?.isConnected || !visible(element) || element.disabled ||
+  const entry=observation?.token===request.observeId?observation.nodes.get(request.target):null;
+  const element=entry?.node;
+  if (!element?.isConnected || entry.signature!==signature(element) || !visible(element) || element.disabled ||
       (label(element)!==request.target.slice(request.target.indexOf(':')+1)) ||
-      (!label(element) && !(request.action==='click_at' && element.matches('canvas')))) return { error: '目标已变化，请重新查看页面。' };
+      (!label(element) && !ordinaryLink(element) && !(request.action==='click_at' && element.matches('canvas')))) return { error: '目标已变化，请重新查看页面。' };
   // Never invoke forms or actions on pages with visible credential fields.
   if ([...document.querySelectorAll(privateField)].some(visible) ||
       sensitive.test([element.id, element.getAttribute('name'), element.getAttribute('autocomplete'), element.getAttribute('href')].join(' '))) {
@@ -47,8 +91,7 @@ function interact(request) {
   }
   if (request.action === 'click' || request.action==='click_at') {
     if (element.matches('button[type=submit],form button:not([type]),a[download]') ||
-        (element.matches('a[href]') && (!/^https?:$/.test(new URL(element.href).protocol) ||
-         element.target && element.target !== '_self'))) {
+        (element.matches('a[href]') && !ordinaryLink(element)) || element.matches('[aria-disabled=true]')) {
       return { error: '敏感表单、下载或外部应用须手动操作。',code:'PERMISSION_DENIED' };
     }
     if (request.action==='click_at') {
@@ -60,6 +103,12 @@ function interact(request) {
       }
       return {point:{x,y}};
     }
+    const box=element.getBoundingClientRect();
+    const x=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
+    const y=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
+    if (!element.contains(document.elementFromPoint(x,y))) {
+      return {error:'目标被遮挡或已移动，请重新观察。'};
+    }
     element.click();
   }
   else if (request.action === 'input' && element.matches('input[type=text],input[type=search],textarea')) {
@@ -70,7 +119,7 @@ function interact(request) {
     element.value = request.value;
     element.dispatchEvent(new Event('change',{ bubbles: true }));
   } else return { error: '此控件不支持该操作。' };
-  return { action: request.action, target: request.target };
+  return { action: request.action, target: request.target, verified:false, detail:'操作已发送，请重新观察结果。' };
 }
 
 // Coordinates are in the current page, not in Windows desktop space.
@@ -166,9 +215,6 @@ class PageControl {
 
   async run(request) {
     const started = Date.now();
-    if (!this.browser.bounds && this.state!=='paused') {
-      throw Object.assign(new Error('请返回 DaysCom 浏览器并关闭遮挡网页的应用面板，再尝试。'),{code:'BROWSER_NOT_VISIBLE'});
-    }
     if (this.state === 'paused' && this.runId === request.run_id) {
       let timer;
       let pending;
@@ -187,6 +233,16 @@ class PageControl {
     for (let attempt = 0; !this.browser.view && attempt < 20 && !this.browser.disposed; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
+    if (!this.browser.bounds && this.state!=='paused') {
+      throw Object.assign(new Error('请返回 DaysCom 浏览器并关闭遮挡网页的应用面板，再尝试。'),{code:'BROWSER_NOT_VISIBLE'});
+    }
+    if (request.args.action==='observe') {
+      const loading=this.browser.tabs.get(this.browser.id)?.view.webContents;
+      for (let i=0;i<50 && loading && !loading.isDestroyed() && loading.isLoadingMainFrame();i++) {
+        if (this.browser.disposed || this.chromeGeneration!==request.grant.chromeGeneration || this.state==='paused') break;
+        await new Promise(resolve=>setTimeout(resolve,60));
+      }
+    }
     const current = this.grant();
     const tab = this.browser.tabs.get(this.browser.id);
     const approved = request.grant;
@@ -204,12 +260,12 @@ class PageControl {
       throw new Error('网页未显示，或用户已关闭／更改共享授权。');
     }
     const args = request.args;
-    if (!['observe','scroll','click','click_at','canvas_click','input','select','game_key'].includes(args.action)) throw new Error('未知操作。');
+    if (!['observe','scroll','click','click_at','canvas_click','visual_click','input','select','game_key'].includes(args.action)) throw new Error('未知操作。');
     if (args.action === 'observe' ? !(approved.read || approved.chrome) || !current.read : !approved.chrome || !current.write) throw new Error('请检查网页读取和操作权限。');
     const observation=this.viewed.get(request.run_id);
-    if (!['observe','canvas_click'].includes(args.action) && observation?.generation!==current.generation) throw new Error('标签或页面已变，请先用 observe 重新观察，再操作。');
+    if (!['observe','canvas_click','visual_click'].includes(args.action) && observation?.generation!==current.generation) throw new Error('标签或页面已变，请先用 observe 重新观察，再操作。');
     const wc = tab.view.webContents;
-    if (wc.isLoading() || wc.getURL() !== tab.url) {
+    if (wc.isLoadingMainFrame() || wc.getURL() !== tab.url) {
       const error=new Error('网页尚未加载完成。请等当前页面稳定后重新观察。');
       error.code='PAGE_LOADING';
       throw error;
@@ -218,7 +274,7 @@ class PageControl {
       this.runId=request.run_id;
       this.browser.publish();
     }
-    if (args.action==='canvas_click') return this.clickCanvas(wc,current,request);
+    if (['canvas_click','visual_click'].includes(args.action)) return this.clickVisual(wc,current,request);
     if (args.action!=='observe') this.visual.delete(request.run_id);
     if (args.action==='game_key') {
       if (this.state!=='shared' || !['Up','Down','Left','Right','Space'].includes(args.value)) {
@@ -247,10 +303,10 @@ class PageControl {
       const at={x:Math.round(result.point.x*scale),y:Math.round(result.point.y*scale),button:'left',clickCount:1};
       wc.sendInputEvent({type:'mouseDown',...at});
       wc.sendInputEvent({type:'mouseUp',...at});
-      return {action:'click_at',target:args.target};
+      return {action:'click_at',target:args.target,verified:false,detail:'点击已发送，请重新观察结果。'};
     }
     if (args.action === 'observe') {
-      if (this.grant()?.generation !== current.generation) throw new Error('读取中页面已变，请重新观察。');
+      if (this.grant()?.generation !== current.generation || this.chromeGeneration!==current.chromeGeneration || this.runId!==request.run_id) throw new Error('读取中页面已变，请重新观察。');
       this.viewed.set(request.run_id,{generation:current.generation,id:observeId});
     }
     return result;
@@ -260,14 +316,14 @@ class PageControl {
     return this.browser.window.isFocused() || this.browser.window.getChildWindows().some(w=>w.isFocused());
   }
 
-  async clickCanvas(wc,current,request) {
+  async clickVisual(wc,current,request) {
     const shot=this.visual.get(request.run_id), args=request.args;
-    const coords=/^(\d{1,5}),(\d{1,5})$/.exec(args.value);
+    const coords=/^(\d{1,5}),(\d{1,5})$/.exec(args.value.trim().replace(/\s*[,，]\s*/,','));
     if (!coords) throw Object.assign(new Error('请提供截图像素坐标 x,y。'),{code:'INVALID_ARGUMENT'});
     const [x,y]=coords.slice(1).map(Number);
     const check=()=>['running','shared'].includes(this.state) && this.foreground() && wc===this.browser.view?.webContents
       && this.grant()?.write && this.grant()?.generation===current.generation && this.chromeGeneration===current.chromeGeneration
-      && this.runId===request.run_id && !wc.isLoading();
+      && this.runId===request.run_id && !wc.isLoadingMainFrame();
     if (!shot || shot.id!==args.target || shot.wc!==wc || shot.generation!==current.generation ||
         shot.until<Date.now() || x>=shot.width || y>=shot.height) {
       throw Object.assign(new Error('需要打开 Browser Use，并使用同一轮最新截图标识。'),{code:'VISUAL_TARGET_STALE'});
@@ -276,10 +332,22 @@ class PageControl {
     const px=x*shot.viewport.width/shot.width,py=y*shot.viewport.height/shot.height;
     const probe=()=>wc.executeJavaScriptInIsolatedWorld(999,[{code:`
       scrollX===${shot.viewport.x} && scrollY===${shot.viewport.y} && innerWidth===${shot.viewport.width} &&
-      innerHeight===${shot.viewport.height} && (${canvasHit.toString()})(${px},${py})
+      innerHeight===${shot.viewport.height} ? (${canvasHit.toString()})(${px},${py}) : 'viewport_changed'
     `}]);
     const hit=await probe();
-    let routed=hit===true;
+    if (hit==='viewport_changed') throw Object.assign(new Error('视口或滚动位置已改变，请重新截图。'),{code:'VISUAL_TARGET_STALE'});
+    let control=false;
+    if (!hit && check()) {
+      const input=JSON.stringify({action:'hit',x:px,y:py,observeId:shot.id});
+      const match=await wc.executeJavaScriptInIsolatedWorld(999,[{code:`
+        scrollX===${shot.viewport.x} && scrollY===${shot.viewport.y} && innerWidth===${shot.viewport.width} &&
+        innerHeight===${shot.viewport.height} && (${interact.toString()})(${input})
+      `}]);
+      if (match==='blocked') throw Object.assign(new Error('该控件不允许截图点击，请手动操作。'),{code:'PERMISSION_DENIED'});
+      if (match==='changed') throw Object.assign(new Error('截图后网页控件已改变。'),{code:'VISUAL_TARGET_STALE'});
+      control=match==='control';
+    }
+    let routed=hit===true || control;
     let verifiedFrame;
     if (hit && typeof hit==='object' && check()) {
       const parent=wc.mainFrame;
@@ -296,6 +364,10 @@ class PageControl {
         } catch { routed=false; }
       }
     }
+    if (!routed && check() && this.visual.get(request.run_id)===shot) {
+      this.visual.delete(request.run_id);
+      throw Object.assign(new Error('未命中可操作的链接、按钮或画布。先用 observe 查找入口，不能推断游戏不可用。'),{code:'VISUAL_TARGET_MISS'});
+    }
     if (!routed || this.visual.get(request.run_id)!==shot || !check()) {
       throw Object.assign(new Error('该点没有命中可操作的游戏画布，或画面已变化；请重新截图。'),{code:'VISUAL_TARGET_STALE'});
     }
@@ -310,8 +382,8 @@ class PageControl {
     }
     wc.sendInputEvent({type:'mouseDown',...input});
     wc.sendInputEvent({type:'mouseUp',...input});
-    return {action:'canvas_click',x,y,verified:false,frame:verifiedFrame?'cross_origin':'page',
-      detail:'已发送一次鼠标点击。请重新截图核对是否落子。'};
+    return {action:args.action,x,y,hit:control?'control':'canvas',verified:false,frame:verifiedFrame?'cross_origin':'page',
+      detail:'已发送点击。先 observe 检查页面，画布变化需重新截图验证。'};
   }
 
   async capture(approved, format, visualRun) {
@@ -321,7 +393,7 @@ class PageControl {
     const check = () => {
       const current=this.grant(), tab=this.browser.tabs.get(this.browser.id), wc=tab?.view.webContents;
       if (!current?.read || current.id!==approved.id || current.generation!==approved.generation ||
-          current.origin!==approved.origin || wc?.isLoading() || wc?.getURL()!==tab?.url ||
+          current.origin!==approved.origin || wc?.isLoadingMainFrame() || wc?.getURL()!==tab?.url ||
           this.browser.window.isMinimized() || !this.browser.window.isVisible()) throw new Error('网页已变化或读取授权已撤销。');
       return wc;
     };
@@ -345,14 +417,16 @@ class PageControl {
     const locked=await wc.executeJavaScriptInIsolatedWorld(999,[{code:
       '!!document.querySelector("input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]")'}]);
     if (locked || wc!==check() || wc.getURL()!==url) throw new Error('此网页含敏感字段或已经切换。');
-    const viewport=visualRun && await wc.executeJavaScriptInIsolatedWorld(999,[{code:'({width:innerWidth,height:innerHeight,x:scrollX,y:scrollY})'}]);
+    const id=randomUUID();
+    const viewport=visualRun && await wc.executeJavaScriptInIsolatedWorld(999,[{code:
+      `(${interact.toString()})(${JSON.stringify({action:'freeze',observeId:id})})`}]);
     const image=format==='png'?await wc.capturePage():null;
     const bytes=image?image.toPNG():await wc.printToPDF({printBackground:true,preferCSSPageSize:false});
-    if (wc!==check() || wc.getURL()!==url || !bytes.length || bytes.length>16*1024*1024) throw new Error('网页捕获失败。');
+    if (wc!==check() || wc.getURL()!==url || visualRun && this.runId!==visualRun || !bytes.length || bytes.length>16*1024*1024) throw new Error('网页捕获失败。');
     let vision;
     if (viewport && image && ['running','shared'].includes(this.state)) {
       const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
-      const shot={id:randomUUID(),wc,generation:approved.generation,viewport,width,height,until:Date.now()+75000};
+      const shot={id,wc,generation:approved.generation,viewport,width,height,until:Date.now()+75000};
       this.visual.set(visualRun,shot);
       vision={id:shot.id,width,height};
     }

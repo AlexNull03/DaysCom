@@ -41,6 +41,13 @@ const iframeGame=createServer((_req,res)=>{
 await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
 const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/portal') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<title>本机游戏详情</title><p>账号 123456789</p><a href="/frame-game"><img alt="按此进入游戏" width="80" height="50"></a>
+      <button style="position:fixed;left:65%;top:40%;width:20%;height:20%">支付</button>
+      <a class="btn" href="/frame-game" target="_self" style="position:fixed;inset:40%;background:orange"></a>`);
+    return;
+  }
   if (req.url==='/frame-game') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<title>跨域棋盘宿主</title><iframe name="dayscom-test-board" src="${gameURL}" style="position:fixed;inset:4%;width:91%;height:91%;border:0"></iframe>`);
@@ -132,9 +139,62 @@ const mock = createServer(async (req, res) => {
     event({content:reply.ok?'场景写入成功。':'场景写入失败 · '+reply.error?.code});
     event({},'stop');end();return;
   }
+  if (prompt==='询问滚动') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    if (calls.length<2) {
+      const args={action:calls.length?'scroll':'observe',value:calls.length?'down':'',target:''};
+      event({tool_calls:[{index:0,id:'scroll-'+calls.length,type:'function',function:{name:'browser_action',
+        arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();return;
+    }
+    event({content:calls[1].data?.scrolled?'滚动指令已发送。':calls[1].error?.code});event({},'stop');end();return;
+  }
+  if (prompt==='请点击入口试试') {
+    assert.equal(payload.tool_choice?.function?.name,'browser_action');
+    event({content:'点进去了！看清了虚构界面。'});event({},'stop');end();return;
+  }
+  if (prompt==='校验页面边界') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const v=calls.at(-1)?.data?.vision;
+    if (calls.length===4) {
+      assert.equal(calls[1].error.code,'PERMISSION_DENIED');
+      assert.equal(calls[3].error.code,'VISUAL_TARGET_MISS');
+      event({content:'结束'});event({},'stop');end();return;
+    }
+    const name=v?'browser_action':'scene_capture';
+    const args=v?{action:'visual_click',target:v.id,value:`${Math.floor(v.width*(calls.length===1 ? .75 : .25))},${Math.floor(v.height*.5)}`}:
+      {source:'browser',format:'png',start:-1,end:-1,question:'测试可见边界'};
+    event({tool_calls:[{index:0,id:'limit-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+    event({},'tool_calls');end();return;
+  }
+  if (prompt==='详情入口联调') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const vision=calls[1]?.data?.vision;
+    const steps=[{action:'observe',target:'',value:''},
+      {source:'browser',format:'png',start:-1,end:-1,question:'定位开始按钮'},
+      {action:'visual_click',target:vision?.id,value:`${Math.floor(vision?.width/2)},${Math.floor(vision?.height/2)}`},
+      {action:'observe',target:'',value:''}];
+    if (calls.length<steps.length && calls.every(x=>x.ok)) {
+      const name=calls.length===1?'scene_capture':'browser_action';
+      event({tool_calls:[{index:0,id:'portal-'+calls.length,type:'function',function:{
+        name,arguments:JSON.stringify(steps[calls.length])}}]});event({},'tool_calls');end();return;
+    }
+    const entry=calls[0].data;
+    const ok=entry?.controls.some(c=>c.target.endsWith(':按此进入游戏')) &&
+      entry.controls.some(c=>c.hint) && !entry.text.includes('123456789') &&
+      calls[2]?.data?.hit==='control' && calls[3]?.data?.title==='跨域棋盘宿主';
+    event({content:ok?'已复核入口跳转。':'入口测试失败'});event({},'stop');end();return;
+  }
   if (prompt==='截图落子测试' || prompt==='跨域截图落子测试') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const capture=calls[0],vision=capture?.data?.vision;
+    if (calls.length===3) {
+      assert.equal(calls[2].error?.code,'VISUAL_TARGET_STALE');
+      assert.equal(calls[1].data.frame,prompt.startsWith('跨域')?'cross_origin':'page');
+      event({tool_calls:[{index:0,id:'canvas-verify',type:'function',function:{name:'browser_action',
+        arguments:JSON.stringify({action:'observe',target:'',value:''})}}]});
+      event({},'tool_calls');end();return;
+    }
     if (!calls.length || (calls.length<3 && vision && (calls[1]?.ok ?? true))) {
       const name=calls.length?'browser_action':'scene_capture';
       const args=vision?{action:'canvas_click',target:vision.id,value:`${Math.floor(vision.width/2)},${Math.floor(vision.height/2)}`}:
@@ -192,10 +252,10 @@ const mock = createServer(async (req, res) => {
   }
   if (prompt.includes('操作页面测试')) {
     const actions = payload.messages.filter(m => m.role === 'tool');
-    if (actions.length < 2) {
+    if (actions.length < 3) {
       const state = actions.length && JSON.parse(actions[0].content);
       const button=state?.data?.controls.find(item=>item.target.endsWith(':展开详情'));
-      const action = !state ? {action:'observe',target:'',value:''} :
+      const action = actions.length!==1 ? {action:'observe',target:'',value:''} :
         {action:'click_at',target:button.target,value:`${button.x},${button.y}`};
       event({ tool_calls: [{ index:0, id:'action-'+actions.length, type:'function',
         function:{name:'browser_action', arguments:JSON.stringify(action)} }] });
@@ -664,45 +724,51 @@ try {
   await tool.locator('summary').click();
   await tool.getByText('执行状态 · 已完成').waitFor();
   await popup.screenshot({path:path.join(evidence,'browser-chat.png')});
+  await popup.getByLabel('执行权限').selectOption('free');
+  await popup.waitForFunction(()=>document.querySelector('.permission-select').value==='free');
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('请点击入口试试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText(/这轮没有可核实的点击记录/).waitFor();
+  assert.equal(await popup.getByText(/虚构界面/).count(),0);
   await popup.getByRole('textbox', { name:'网页对话消息' }).fill('操作页面测试');
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
   await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await show('提取并理解素材');
-  await get('允许本次').click();
-  for (let i=0;i<50;i++) {
-    const candidate=app.windows().find(item=>!item.isClosed() && item.url().endsWith('?floating=1'));
-    if(candidate){popup=candidate;break;}
-    await new Promise(resolve=>setTimeout(resolve,100));
-  }
-  const canvasReply=popup.getByText(/画布点击成功，重复落点已阻止。|画布测试失败/).last();
-  await canvasReply.waitFor();
-  assert.equal(await canvasReply.innerText(),'画布点击成功，重复落点已阻止。');
+  await popup.getByText(/先前已发送点击，但最后一次点击未完成/).first().waitFor();
   await web.getByText('已落子 1',{exact:true}).waitFor();
   const addressInput=page.getByRole('textbox',{name:'网址或搜索词'});
-  await addressInput.fill(new URL('/frame-game',base).href);
+  await addressInput.fill(new URL('/portal',base).href);
   await addressInput.press('Enter');
+  await show('本机游戏详情');
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('校验页面边界');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText(/这轮点击没有成功。未命中/).waitFor();
+  assert.equal(new URL(web.url()).pathname,'/portal');
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('详情入口联调');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText('已复核入口跳转。',{exact:true}).waitFor();
   await show('跨域棋盘宿主');
   await web.frameLocator('iframe').getByText('未落子',{exact:true}).waitFor();
   assert.equal(await web.locator('iframe').evaluate(node=>node.contentDocument===null),true);
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('跨域截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await show('提取并理解素材');
-  await get('允许本次').click();
-  for (let i=0;i<50;i++) {
-    const candidate=app.windows().find(item=>!item.isClosed() && item.url().endsWith('?floating=1'));
-    if(candidate){popup=candidate;break;}
-    await new Promise(resolve=>setTimeout(resolve,100));
-  }
-  const crossReply=popup.getByText(/跨域画布点击成功，重复落点已阻止。|画布测试失败/).last();
-  await crossReply.waitFor();
-  assert.equal(await crossReply.innerText(),'跨域画布点击成功，重复落点已阻止。');
+  await popup.getByText(/先前已发送点击，但最后一次点击未完成/).nth(1).waitFor();
   await web.frameLocator('iframe').getByText('已落子 1',{exact:true}).waitFor();
   await addressInput.fill(new URL('/example',base).href);
   await addressInput.press('Enter');
   await show('本机试验页面');
+  await popup.getByLabel('执行权限').selectOption('execute');
+  await popup.waitForFunction(()=>document.querySelector('.permission-select').value==='execute');
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('询问滚动');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await show('操作当前浏览器');
+  await get('允许本次').click();
+  await page.getByRole('dialog',{name:'确认工具操作'}).waitFor({state:'hidden'});
+  popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
+    await app.waitForEvent('window',{predicate:w=>w!==page});
+  await popup.getByText('滚动指令已发送。',{exact:true}).waitFor();
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器截图素材');
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await show('提取本地素材');
@@ -720,12 +786,15 @@ try {
   const evidencePath=await app.evaluate(()=>global.openedEvidence);
   assert.ok(evidencePath);
   assert.deepEqual((await readFile(evidencePath)).subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+  await popup.getByLabel('执行权限').selectOption('free');
+  await popup.waitForFunction(()=>document.querySelector('.permission-select').value==='free');
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器标签操作');
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await popup.getByText('浏览器标签操作完成。',{exact:true}).waitFor();
   assert.equal(await page.locator('.web-tab').count(),2);
   assert.equal(await page.getByLabel('Browser Use · 操作网页').isChecked(),true);
   const confirmations=await app.evaluate(()=>global.approvalTitles);
+  assert.equal(confirmations.filter(t=>t==='自由执行授权').length,2);
   assert.ok(!confirmations.includes('启用 Browser Use'));
   assert.ok(!confirmations.some(t=>t?.includes('请求通过地址栏')));
   await Promise.all([popup.waitForEvent('close'),

@@ -31,6 +31,7 @@ class ToolContext:
     scene: str | None = None
     conversation: str | None = None
     timeline: object | None = None
+    browser_evidence: object | None = None
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class Definition:
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
 DEFINITIONS = (
-    Definition('net_lookup','联网后使用独立检索 Tavily、网页正文 Firecrawl 或 MinerU URL 解析任务。需要单独凭据、联网开关和确认。','net_lookup',{
+    Definition('net_lookup','联网后使用独立检索 Tavily、网页正文 Firecrawl 或 MinerU URL 解析任务。需要单独凭据、联网开关和本轮执行授权。','net_lookup',{
         'service':{'type':'string','enum':['Tavily','Firecrawl','MinerU']},
         'value':{'type':'string','description':'检索词或公开 HTTPS 文档网址'},
     }),
@@ -59,16 +60,16 @@ DEFINITIONS = (
         "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
         "zone":{"type":"string","description":"如 Asia/Shanghai 的 IANA 时区"},
     }),
-    Definition("planner_change", "创建、编辑、删除日程或仅 AI 署名的日记。需场景写开关及询问执行或自由执行。自由执行下普通创建和修改不重复确认；删除例外。更新删除需原 id、revision，日程需 scope。", "planner_change", {
+    Definition("planner_change", "创建、编辑、删除日程或仅 AI 署名的日记。需场景写开关及询问执行或自由执行。已确认自由执行的会话内不逐次询问。更新删除需原 id、revision，日程需 scope。", "planner_change", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
-    Definition("browser_action", "先 observe 阅读页面并定位普通控件，切页后重新观察。Browser Use 开启时可用 scene_capture(browser,png,-1,-1,问题) 请图片模型读取画面和坐标，再用 canvas_click。一次截图一次点击，之后重新截图验证是否落子；不要猜控件。PAGE_LOADING 时等页面稳定；VISUAL_TARGET_STALE 时重新截图或告知实际限制。", "browser", {
-        "action": {"type":"string", "enum":["observe", "click", "click_at", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
+    Definition("browser_action", "先 observe，value 留空看所有可见入口，或填控件关键词筛选。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
+        "action": {"type":"string", "enum":["observe", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
-        "target": {"type":"string", "description":"DOM 控件标识；标签 ID；canvas_click 填本轮视觉结果 vision.id；无目标留空"},
-        "value": {"type":"string", "description":"canvas_click 填原截图像素 x,y；click_at 填观察输出的网页 CSS 坐标 x,y，必须命中指定控件；其它见动作含义"},
+        "target": {"type":"string", "description":"DOM 控件标识；标签 ID；visual_click 或兼容的 canvas_click 填本轮视觉结果 vision.id；无目标留空"},
+        "value": {"type":"string", "description":"visual_click 或兼容的 canvas_click 填原截图像素 x,y；click_at 填观察输出的网页 CSS 坐标 x,y，必须命中指定控件；其它见动作含义"},
     }),
     Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
     Definition("video_analyze", "分析选定视频区间（毫秒）；-1/-1 为整段。先用 video_position 获取当前进度，并优先选当前附近 5–15 秒。RESOURCE_LIMIT 时缩小范围，或用 scene_capture(video,png,-1,-1,问题) 看当前帧；不要在失败时声称已观看。确认过期后等待用户决定，不自动重复申请。", "video_analyze", {
@@ -79,28 +80,28 @@ DEFINITIONS = (
     Definition("document_analyze", "将挂载文档的 PDF 交给已配置的原生文件模型。最多 16 MiB。原文含图表时优先标明页码。", "document_analyze", {
         "question": {"type": "string", "description": "需要分析的问题"},
     }),
-    Definition("scene_capture","从当前获准挂载的场景提取素材。question 为空只留本地证据，模型未看图；不为空给专项模型。video/png 的 -1/-1 取提问时帧。browser/png 的 -1/-1 截可见画面；共同使用时若分析成功，可用 vision.id 和 PNG 像素坐标操作画布。", "scene_capture",{
+    Definition("scene_capture","从当前获准挂载的场景提取素材。question 为空只留本地证据，模型未看图；不为空给专项模型。video/png 的 -1/-1 取提问时帧。browser/png 的 -1/-1 截可见画面；Browser Use 开启且分析成功后，可用 vision.id 和原图像素坐标点击可见链接、按钮或画布。", "scene_capture",{
         "source":{"type":"string","enum":["video","reader","browser"]},
         "format":{"type":"string","enum":["video","png","pdf"]},
         "start":{"type":"integer","description":"视频毫秒或 PDF 起始页（从 1 起）；整份或网页填 -1"},
         "end":{"type":"integer","description":"视频结束毫秒、PNG 单帧时间同起点，或 PDF 末页；整份或网页填 -1"},
-        "question":{"type":"string","description":"仅提取素材填空。非空则同时申请交给对应理解模型。"},
+        "question":{"type":"string","description":"仅提取素材填空。非空则按授权交给对应理解模型。"},
     }),
-    Definition("reader_pages","提取所选 PDF 页，支持 2,4-7 或 all。PNG 每次一页；PDF 可多页。可叠加当前批注。问题非空时确认后发送给相应模型。", "reader_pages",{
+    Definition("reader_pages","提取所选 PDF 页，支持 2,4-7 或 all。PNG 每次一页；PDF 可多页。可叠加当前批注。问题非空时按授权发送给相应模型。", "reader_pages",{
         "pages":{"type":"string","description":"从 1 起，使用 2,4-7 或 all"},
         "format":{"type":"string","enum":["pdf","png"]},
         "marks":{"type":"boolean","description":"是否将当前批注叠加到副本"},
         "question":{"type":"string","description":"仅本地取证留空，分析时传入问题"},
     }),
-    Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。需要用户确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
-    Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。需确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
-    Definition("workspace_mkdir", "在选定工作区创建目录。仅执行模式且用户确认。父目录必须存在。", "mkdir", {"path": PATH}),
-    Definition("workspace_write", "写入 UTF-8 文本或生成新的 DOCX、PPTX、PDF，也可将代码保存为待审文件。最多 20,000 字符。执行模式且需确认。富文本不覆盖。", "write",
+    Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。按执行模式确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
+    Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。按执行模式确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
+    Definition("workspace_mkdir", "在选定工作区创建目录。仅询问执行或自由执行。父目录必须存在。", "mkdir", {"path": PATH}),
+    Definition("workspace_write", "写入 UTF-8 文本或生成新的 DOCX、PPTX、PDF，也可将代码保存为待审文件。最多 20,000 字符。仅询问执行或自由执行。富文本不覆盖。", "write",
                {"path": PATH, "text": {"type": "string", "description": "完整内容。PPTX 中每页首行为标题，换页用 form feed。"},
                 "overwrite": {"type": "boolean", "description": "是否允许覆盖已存在的 UTF-8 文本。"}}),
-    Definition("workspace_move", "在选定工作区内移动文件且不覆盖目标。执行模式且需确认。目标变更返回 STALE_TARGET。", "move",
+    Definition("workspace_move", "在选定工作区内移动文件且不覆盖目标。仅询问执行或自由执行。目标变更返回 STALE_TARGET。", "move",
                {"path": PATH, "destination": {**PATH, "description": "工作区内尚不存在的目标文件路径。"}}),
-    Definition("workspace_delete", "永久删除工作区单个文件或空目录。执行模式且需用户确认。不会递归删除。", "delete", {"path": PATH}),
+    Definition("workspace_delete", "永久删除工作区单个文件或空目录。询问执行须逐次确认，自由执行按会话授权。不会递归删除。", "delete", {"path": PATH}),
     Definition("net_provider_search", "经用户同意用已配置供应商实际联网检索公开信息。需开启本轮联网。返回文本和网页引用，接口未配置时返回 CONFIG_REQUIRED。", "search",
                {"query": {"type": "string", "description": "不包含本地私有内容的公开搜索问题，最多 500 字符。"}}),
 )
@@ -131,7 +132,7 @@ DELEGATES = (
     ('research_summary','联网整理','经确认后检索公开资料，列出来源；未返回来源时明确指出。',{'net_provider_search','net_lookup'}),
     ('video_companion','视频伴看','先读 video_position 和 state_query。对比上次取证与当前总长，用 scene_capture 取相关一帧或短视频并提问。只总结实际读到的范围。',{'video_position','video_analyze','scene_capture','state_query'}),
     ('document_companion','文档伴读','先用 reader_current_page 和 state_query；按需用 reader_pages 选取离散或连续页，并说明是否含批注。',{'reader_current_page','document_analyze','scene_capture','reader_pages','state_query'}),
-    ('web_companion','网页伴览','每次用 browser_action observe 阅读当前可见文字，不操作网页。需要图像或整页 PDF 时用 scene_capture；联网核对需确认。',{'browser_action','scene_capture','net_provider_search','state_query'}),
+    ('web_companion','网页伴览','每次用 browser_action observe 阅读当前可见文字，不操作网页。需要图像或整页 PDF 时用 scene_capture；联网核对遵守本轮执行授权。',{'browser_action','scene_capture','net_provider_search','state_query'}),
 )
 
 
@@ -202,7 +203,15 @@ class ToolExecution:
         self.service = service
         self.pending = {}
         self.lock = asyncio.Lock()
-        self.media_consents={}
+
+    async def authorize(self, context, trace, title, details, *, changes=False):
+        # This decision never substitutes for a tool's live scope/role checks.
+        if changes and context.mode not in ("execute", "free"):
+            raise Failure("PERMISSION_DENIED", "本轮禁止执行。请在输入栏选择询问执行或自由执行。", stage="permission")
+        if context.mode != "free":
+            await self.emit_approval(context, trace, title, details)
+        if context.epoch != self.service.epoch or not self.service.tool_run_active(context.run_id):
+            raise Failure("STALE_TARGET", "授权或任务已经结束。")
 
     def emit_approval(self, context, trace, title, details):
         approval = Approval(context.run_id, self.service.epoch, asyncio.get_running_loop().create_future())
@@ -247,21 +256,6 @@ class ToolExecution:
             raise Failure("CONFIG_REQUIRED", "请先通过系统目录选择器设定工作区。")
         return workspace_root(configured, self.service.storage.home)
 
-    def finish(self,run_id):
-        self.media_consents.pop(run_id,None)
-
-    async def consent_media(self,context,trace,title,details,scope=None):
-        # Explicit per-run consent for one video, model, and transfer kind only.
-        if context.mode=="free" and scope is not None:
-            consents=self.media_consents.setdefault(context.run_id,set())
-            if scope in consents:
-                return
-            details={**details,"query":details["query"]+"\n允许本轮向同一模型分析这个视频的后续区间；可停止回复或关闭视频来撤销。"}
-            await self.emit_approval(context,trace,title,details)
-            consents.add(scope)
-        else:
-            await self.emit_approval(context,trace,title,details)
-
     @staticmethod
     def media_budget(provider):
         host=urlsplit(provider["base_url"]).hostname or ""
@@ -293,7 +287,7 @@ class ToolExecution:
                 if not context.conversation:
                     raise Failure('PERMISSION_DENIED','没有可访问的会话。')
                 if definition.operation == 'memory_fragment':
-                    await self.emit_approval(context,trace,'读取并发送记忆来源片段',{'external':context.provider['base_url'],'query':args['id']})
+                    await self.authorize(context,trace,'读取并发送记忆来源片段',{'external':context.provider['base_url'],'query':args['id']})
                     data=self.service.fragment(context.conversation,args['id'],int(args['cursor']))
                 else:
                     data=self.service.recall(context.conversation,args.get('query','')[:300],recent=definition.operation=='state_query')
@@ -363,6 +357,8 @@ class ToolExecution:
             record=result(error=Failure(code,"工具执行中断，请重新检查目标。"),trace_id=trace)
             return record
         finally:
+            if context.browser_evidence is not None:
+                context.browser_evidence.record(definition.operation, args, code)
             self.audit(context,definition.name,trace,decision,code,args,record)
 
     async def analyze_media(self, context, operation, args, trace):
@@ -383,9 +379,9 @@ class ToolExecution:
         if video and not whole and not 0 <= start < end <= snapshot["duration_ms"]:
             raise Failure("INVALID_ARGUMENT", "片段须在视频时长内。")
         target = "整份文件" if whole else f"{start / 1000:g}–{end / 1000:g} 秒"
-        await self.consent_media(context, trace, "发送视频素材" if video else "发送 PDF 原件", {
+        await self.authorize(context, trace, "发送视频素材" if video else "发送 PDF 原件", {
             "external": provider["base_url"], "query": f"{snapshot['name']} · {target}",
-        },(snapshot["id"],model["id"],provider["base_url"],provider.get("credential_id"),kind) if video else None)
+        })
         def check():
             if snapshots.get(context.run_id) is not snapshot or (not video and self.service.storage.pref('reader.read') != 'on'):
                 raise Failure("STALE_TARGET", "挂载资料已更换或授权已撤销。")
@@ -429,7 +425,7 @@ class ToolExecution:
         snapshots=None
         if source=="browser":
             snapshot=context.web
-            if not snapshot or not snapshot["read"]:
+            if not snapshot or not (snapshot.get("read") or snapshot.get("chrome")):
                 raise Failure("CONTEXT_REQUIRED","请显示已挂载的网页，并打开网页读取授权。")
             if fmt not in ("png","pdf") or not whole:
                 raise Failure("INVALID_ARGUMENT","网页支持可见截图或打印 PDF，不接受页码或时间。")
@@ -461,9 +457,7 @@ class ToolExecution:
         details={"query":label+"\n将保存到当前会话的本地素材。"}
         if target:
             details["external"]=target[1]["base_url"]
-        if target or context.mode!="free":
-            scope=(snapshot["id"],target[0]["id"],target[1]["base_url"],target[1].get("credential_id"),kind) if target and source=="video" else None
-            await self.consent_media(context,trace,"提取并理解素材" if target else "提取本地素材",details,scope)
+        await self.authorize(context,trace,"提取并理解素材" if target else "提取本地素材",details)
         def check():
             if not self.service.tool_run_active(context.run_id) or context.epoch!=self.service.epoch or (
                 snapshots is not None and snapshots.get(context.run_id) is not snapshot
@@ -495,7 +489,7 @@ class ToolExecution:
                 visual=artifact.get("vision")
                 request=question+"\n范围："+label
                 if visual:
-                    request+=f"\n原图 {visual['width']}×{visual['height']} 像素。从左上角起报告所见棋盘、行列及指定落点的 x,y；不确定就说明，不猜坐标。"
+                    request+=f"\n原图 {visual['width']}×{visual['height']} 像素。从左上角起区分详情页入口、菜单和真实棋盘，报告指定目标中心的 x,y；不确定就说明，不猜坐标。"
                 output.update(await self.service.extensions_media({"kind":kind,"model":model["id"],
                     "endpoint":provider["base_url"],"path":artifact["path"],"question":request[:3500]}))
                 if visual:
@@ -521,8 +515,7 @@ class ToolExecution:
             details["chars"] = len(args["text"])
             details["content"] = args["text"]
             details["overwrite"] = args["overwrite"] and snapshot["versions"][0] is not None
-        if context.mode!="free" or operation not in ("list","mkdir","write") or details.get("overwrite"):
-            await self.emit_approval(context, trace, description[operation], details)
+        await self.authorize(context, trace, description[operation], details, changes=operation in WRITES)
         async with self.lock:
             if (context.epoch != self.service.epoch or root != self.root()
                     or context.run_id not in self.service.runs):
@@ -567,8 +560,7 @@ class ToolExecution:
             if payload.get('id') and kind == 'calendar' and not payload.get('scope'):
                 raise Failure('INVALID_ARGUMENT','更新日程时须指定范围。')
             action = '删除' if payload.get('delete') else '修改' if payload.get('id') else '新建'
-            if context.mode!='free' or payload.get('delete') is True:
-                await self.emit_approval(context,trace,action+label,{'query':json.dumps(payload,ensure_ascii=False,indent=2)})
+            await self.authorize(context,trace,action+label,{'query':json.dumps(payload,ensure_ascii=False,indent=2)},changes=True)
             check()
             try:
                 if kind=='diary':
@@ -584,7 +576,7 @@ class ToolExecution:
             day=date.fromisoformat(args['day'])
         except ValueError:
             raise Failure("INVALID_ARGUMENT","day 应为 YYYY-MM-DD。") from None
-        await self.emit_approval(context,trace,'读取并发送'+label,{'query':str(day),'external':context.provider['base_url']})
+        await self.authorize(context,trace,'读取并发送'+label,{'query':str(day),'external':context.provider['base_url']})
         check()
         if kind == 'diary':
             rows = self.service.diary_query({'day':str(day)})['entries']
@@ -601,6 +593,10 @@ class ToolExecution:
             raise Failure("PERMISSION_DENIED", "请开启对应的网页权限。")
         if len(args["target"]) > 120 or len(args["value"]) > 500:
             raise Failure("INVALID_ARGUMENT", "网页操作内容超出范围。")
+        if args["action"] not in ("observe","chrome_list"):
+            await self.authorize(context, trace, "操作当前浏览器", {
+                "query": "动作 " + args["action"] + "\n目标 " + args["target"] + "\n内容 " + args["value"]
+            }, changes=True)
         future = asyncio.get_running_loop().create_future()
         self.service.browser_requests[trace] = future
         try:
@@ -608,7 +604,7 @@ class ToolExecution:
             response = await asyncio.wait_for(future, 120)
             if not response.get("data"):
                 code=response.get("code")
-                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_STALE"):
+                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE"):
                     code="STALE_TARGET"
                 raise Failure(code,response.get("reason") or "网页、权限或目标发生变化。",
                               retryable=code in ("PAGE_LOADING","STALE_TARGET","VISUAL_TARGET_STALE"),stage="browser")
@@ -625,7 +621,7 @@ class ToolExecution:
         if not context.online:
             raise Failure("NETWORK_DISABLED", "本轮联网已关闭。请在聊天输入处打开联网。")
         model, provider = self.service.resolve_purpose("search")
-        await self.emit_approval(context, trace, "向模型服务提交联网搜索", {
+        await self.authorize(context, trace, "向模型服务提交联网搜索", {
             "external": provider["base_url"], "query": query,
         })
         if self.service.resolve_purpose("search") != (model, provider):
