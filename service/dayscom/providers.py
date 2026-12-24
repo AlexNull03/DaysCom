@@ -138,3 +138,10 @@ def model_view(row):
     return {**row, "efforts": json.loads(row["efforts"]), "favorite": bool(row["favorite"]),
             "temperature_supported": bool(row["temperature_supported"]),
             "evidence": "用户声明" if row["efforts"] != "[]" or row["context_limit"] or row["temperature_supported"] else "未验证"}
+
+def status_thinking_settings(provider, model):
+    endpoint = urlsplit(provider.get("base_url",""))
+    if (endpoint.hostname == "dashscope.aliyuncs.com" and endpoint.path.rstrip("/") == "/compatible-mode/v1"
+            and provider.get("protocol") == "chat_completions" and model == "qwen4-35b-a3b"):
+        return {"enable_thinking": False}
+    return None

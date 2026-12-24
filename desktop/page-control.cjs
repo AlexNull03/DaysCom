@@ -1,4 +1,8 @@
-﻿// Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
+﻿function pageTitle(title) {
+  return /账号|手机号|邮箱|\d{7,}|[\w.+-]+@[\w.-]+\.[a-z]+/i.test(title) ? '' : title.slice(0,160);
+}
+
+// Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
 function interact(request) {
   const sensitive = /密码|验证码|登录|付款|支付|转账|删除|购买|pass(?:word|code|key)|credential|sign[ -]?in|log[ -]?in|one.time|checkout|purchase|payment|delete|transfer|confirm order/i;
   const privateField = 'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[autocomplete="username"]';
@@ -72,7 +76,24 @@ function interact(request) {
         if (!privateText.test(part)) text += ' ' + part;
       }
     }
-    return { title: privateText.test(document.title)?'标题含个人信息':document.title.slice(0,160), text, controls, viewport:{width:innerWidth,height:innerHeight} };
+    const players=[...document.querySelectorAll('video')].filter(video=>visible(video) && video.readyState>0)
+      .map(video=>{
+        const r=video.getBoundingClientRect(), x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+          y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
+        const hit=document.elementFromPoint(x,y);
+        if (!hit || !(hit===video || video.parentElement?.contains(hit))) return null;
+        return {area:Math.max(0,Math.min(innerWidth,r.right)-Math.max(0,r.left))*
+          Math.max(0,Math.min(innerHeight,r.bottom)-Math.max(0,r.top)),
+          paused:video.paused, currentTime:Number.isFinite(video.currentTime)?Math.round(video.currentTime*10)/10:null,
+          duration:Number.isFinite(video.duration)?Math.round(video.duration*10)/10:null,readyState:video.readyState};
+      }).filter(p=>p && p.area>=10000).sort((a,b)=>b.area-a.area);
+    const [first,second]=players;
+    const ambiguous=first && second && second.area>=first.area*.6;
+    const player=first && !ambiguous ? {paused:first.paused,currentTime:first.currentTime,
+      duration:first.duration,readyState:first.readyState} : null;
+    return { title: privateText.test(document.title)?'':document.title.slice(0,160), text, controls, player,
+      playerStatus:player?'available':ambiguous?'ambiguous':'unavailable',
+      viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY} };
   }
   if (request.action === 'scroll') {
     scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
@@ -170,6 +191,7 @@ class PageControl {
     this.task = null;
     this.viewed = new Map();
     this.visual = new Map();
+    this.lastRead = null;
   }
 
   change(command) {
@@ -183,10 +205,8 @@ class PageControl {
     else if (command === 'shared' && active) { this.state='shared'; }
     else throw new Error('当前状态无法执行该操作。');
     if (['read','start','stop','disable'].includes(command)) {
-      this.generation++;
+      this.invalidatePage();
       this.chromeGeneration++;
-      this.viewed.clear();
-      this.visual.clear();
     }
     if (command === 'resume') { this.task?.resolve(); this.task = null; }
     if (command === 'stop' || command==='disable') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
@@ -203,6 +223,34 @@ class PageControl {
     this.browser.publish();
   }
 
+  invalidatePage() {
+    this.generation++;
+    this.lastRead=null;
+    this.viewed.clear();
+    this.visual.clear();
+  }
+
+  publicPage() {
+    const tab=this.browser.tabs.get(this.browser.id);
+    const wc=tab?.view.webContents;
+    return {tab_id:tab?.id ?? null, sequence:this.generation,
+      title:wc && !tab.error ? pageTitle(wc.getTitle()) : '',
+      origin:tab?.url ? new URL(tab.url).origin : null,
+      loading:!!wc?.isLoadingMainFrame(), blank:!tab?.url, failed:!!tab?.error};
+  }
+
+  validate(approved, expected) {
+    const current=this.grant();
+    if (!current || current.chromeGeneration!==approved.chromeGeneration) {
+      throw Object.assign(new Error('网页授权已改变。'),{code:'PERMISSION_DENIED'});
+    }
+    if (expected && (current.id!==expected.tab_id || current.generation!==expected.sequence ||
+        this.browser.tabs.get(current.id)?.view.webContents.isLoadingMainFrame())) {
+      throw Object.assign(new Error('当前标签或页面已改变，请重新查看。'),{code:'STALE_TARGET'});
+    }
+    return current;
+  }
+
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
     if (this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
@@ -210,7 +258,7 @@ class PageControl {
     return { id: tab?.id, generation: this.generation, origin: tab?.url ? new URL(tab.url).origin : null,
       read: Boolean(tab?.url && !tab.error && (this.read || chrome)),
       write: Boolean(tab?.url && !tab.error && chrome),
-      chrome, chromeGeneration: this.chromeGeneration };
+      chrome, chromeGeneration: this.chromeGeneration, interaction:this.browser.interaction };
   }
 
   async run(request) {
@@ -246,6 +294,9 @@ class PageControl {
     const current = this.grant();
     const tab = this.browser.tabs.get(this.browser.id);
     const approved = request.grant;
+    if (approved.interaction!==undefined && approved.interaction!==this.browser.interaction) {
+      throw Object.assign(new Error('你已切换或更改页面，本轮没有继续操作。'),{code:'STALE_TARGET'});
+    }
     if (request.args.action.startsWith('chrome_')) {
       const check = () => Date.now() - started <= 105000 && !this.browser.disposed && this.browser.bounds &&
         this.grant()?.chrome && this.chromeGeneration === approved.chromeGeneration &&
@@ -254,6 +305,11 @@ class PageControl {
       this.runId = request.run_id;
       this.browser.publish();
       return this.browser.chrome(request.args, () => check() && this.runId === request.run_id);
+    }
+    if (request.args.action==='observe' && !tab?.url && current?.chrome &&
+        current.chromeGeneration===approved.chromeGeneration) {
+      return {...this.publicPage(),text:'',controls:[],player:null,playerStatus:'unavailable',
+        observation_id:randomUUID(),captured_at:new Date().toISOString()};
     }
     if (Date.now() - started > 105000 || !this.browser.view || !tab || !current ||
         current.chromeGeneration !== approved.chromeGeneration || this.browser.window.isMinimized() || !this.browser.window.isVisible()) {
@@ -308,6 +364,9 @@ class PageControl {
     if (args.action === 'observe') {
       if (this.grant()?.generation !== current.generation || this.chromeGeneration!==current.chromeGeneration || this.runId!==request.run_id) throw new Error('读取中页面已变，请重新观察。');
       this.viewed.set(request.run_id,{generation:current.generation,id:observeId});
+      this.lastRead=new Date().toISOString();
+      this.browser.publish();
+      return {...this.publicPage(),...result,observation_id:observeId,captured_at:this.lastRead};
     }
     return result;
   }
@@ -430,12 +489,15 @@ class PageControl {
       this.visual.set(visualRun,shot);
       vision={id:shot.id,width,height};
     }
-    return {bytes,vision};
+    this.lastRead=new Date().toISOString();
+    this.browser.publish();
+    return {bytes,vision,page:{...this.publicPage(),captured_at:this.lastRead}};
   }
 
   captureGrant(approved, runId) {
     const current=this.grant();
     if (!current?.read || approved.chromeGeneration!==current.chromeGeneration ||
+        (approved.interaction!==undefined && approved.interaction!==this.browser.interaction) ||
         current.generation!==approved.generation && this.viewed.get(runId)?.generation!==current.generation) {
       throw new Error('网页已变化，请重新观察后再提取。');
     }

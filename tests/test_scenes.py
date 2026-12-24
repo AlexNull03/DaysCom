@@ -140,11 +140,55 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         proof.record("browser",{"action":"observe"},"OK")
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
         self.assertNotIn("Flash",proof.answer("Flash 无法运行"))
-        proof.record("browser",{"action":"visual_click"},"OK")
+        proof.record("browser",{"action":"visual_click"},"OK",{"hit":"canvas"})
         self.assertIn("还没有",proof.answer("已落子"))
         proof.record("browser",{"action":"observe"},"OK")
         self.assertIn("需要新的",proof.answer("已落子"))
-        proof.record("scene_capture",{"source":"browser","format":"png","question":"结果"},"OK")
+        proof.record("scene_capture",{"source":"browser","format":"png","question":"结果"},"OK",{"text":"棋盘","preview":True})
         self.assertEqual(proof.answer("已落子"),"已落子")
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
         self.assertIn("最后一次点击未完成",proof.answer("已经打开并落子"))
+
+    def test_navigation_and_capture_require_their_own_evidence(self):
+        from dayscom.browser_evidence import BrowserEvidence
+        proof=BrowserEvidence("帮我打开测试网页","free")
+        proof.record("browser",{"action":"chrome_address"},"OK")
+        proof.record("browser",{"action":"observe"},"OK",{"tab_id":"b","sequence":4})
+        response="已打开网页，接下来你想点开什么？"
+        self.assertEqual(proof.answer(response),response)
+        shot=BrowserEvidence("你现在截屏","free")
+        self.assertEqual(shot.intent,"capture")
+        self.assertIn("没有取得",shot.answer("我截了当前可见画面。"))
+        shot.record("scene_capture",{"source":"browser","format":"png","question":""},"OK",{"preview":True})
+        self.assertIn("没有分析",shot.answer("我截了当前可见画面。"))
+        self.assertEqual(BrowserEvidence("你再看看","free").intent,"observe")
+
+    def test_different_tabs_and_late_events_cannot_inherit_evidence(self):
+        def update(tab, sequence):
+            return self.app.scene_update({"id":self.cid,"kind":"browser","event":{
+                "title":"相同标题","tab_id":tab,"sequence":sequence}})
+        update("a",20)
+        key=(self.cid,"browser")
+        self.app.scenes[key]["last_capture"]={"range":"截图"}
+        update("a",20)
+        self.assertIn("last_capture",self.app.scenes[key])
+        update("b",21)
+        self.assertNotIn("last_capture",self.app.scenes[key])
+        self.assertFalse(update("a",20))
+        self.assertEqual(self.app.scenes[key]["data"]["tab_id"],"b")
+        self.assertEqual(self.app.scene_prompt(self.cid),"")
+
+    async def test_status_defaults_to_local_for_unverified_provider(self):
+        from dayscom.providers import status_thinking_settings
+        from dayscom.tools import delegate_tools
+        provider=dict(base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",protocol="chat_completions")
+        self.assertEqual(status_thinking_settings(provider,"qwen4-35b-a3b"),{"enable_thinking":False})
+        self.assertIsNone(status_thinking_settings(provider,"unknown"))
+        ctx=ToolContext(self.app,"local","ask",False,{},None,"fixture",self.app.epoch,
+                        conversation=self.cid,timeline=Timeline())
+        tool,=delegate_tools("unused",{"recent_state"})
+        data=json.loads(await tool.on_invoke_tool(SimpleNamespace(context=ctx),'"fake request"'))
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["data"]["requests"],0)
+        self.assertEqual(ctx.timeline.blocks[-1]["role"],"状态管家")
+        self.assertGreaterEqual(ctx.timeline.blocks[-1]["elapsed_ms"],0)

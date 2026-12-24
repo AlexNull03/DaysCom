@@ -1,14 +1,19 @@
-"""Current-turn browser facts, shared by the main agent and its read-only delegates."""
+"""Current-turn browser evidence from the host and registered tools."""
 import re
 from dataclasses import dataclass
 
 from .tool_diagnostics import hint
 
 CLICK = {"click", "click_at", "visual_click", "canvas_click"}
-REQUEST = re.compile(r"(?:(?:帮我|请你?|给我|试着|可以|继续|去|再)\s*)?(?:点击|点一下|点开|点进|落子|下一手)")
-NEGATIVE = re.compile(r"不要|别点|不用|无需|先不|停止|暂停|怎么|如何|为什么|能否|没有|没点|无法")
-CLAIM = re.compile(r"点(?:击)?(?:进|开|中|好|了|过|完)|已(?:经)?(?:帮你)?(?:点|落子)|进去了|落子成功")
-VISION = re.compile(r"截图(?:确认|看到|显示|看清|成功)|截了图|截好图|看清了|画面变了")
+NAV = {"chrome_address", "chrome_new", "chrome_switch", "chrome_back", "chrome_forward", "chrome_refresh"}
+STOP = re.compile(r"^(?:不要|别|不用|无需|先不|停止|暂停|怎么|如何|为什么)")
+CLICK_REQUEST = re.compile(r"(?:点击|点一下|点开|点进|落子|下一手)")
+OPEN_REQUEST = re.compile(r"^(?:请你?|帮我|给我|麻烦你?|算了[，, ]*)*\s*(?:打开|进入|访问|切到|切换到|改成)")
+SNAPSHOT = re.compile(r"^(?:你|现在|再|请你?|帮我|给我|先|一下|\s)*(?:截屏|截图|截个图|截张图|截一张图)(?:一下|吧|呗|[。.!！])*$")
+INSPECT = re.compile(r"^(?:你|请你?|帮我|现在|再|\s)*(?:看看|看一下|观察一下)(?:吧|呗|[。.!！])*$")
+WATCH = re.compile(r"(?:一起看(?:视频|电影|番剧|动画)|我在看(?:着)?什么|现在(?:正在|在)?(?:播放|看)(?:什么|哪(?:部|一集))|看的是哪)")
+SCREEN_CLAIM = re.compile(r"(?:我截了|已经截[屏图]|已截[屏图]|截图(?:确认|看到|显示|看清|成功)|截了图|截好图|看清了|画面变了)")
+COMPLETION = re.compile(r"(?:^|[。！\n])\s*(?:我(?:已经|已)|已经|已|我刚刚|刚刚|我帮你)(?:点击了|点开了|打开了|进入了|切换了|落子)")
 
 
 @dataclass
@@ -21,49 +26,75 @@ class BrowserEvidence:
     observed: bool = False
     analyzed: bool = False
     canvas: bool = False
+    captured: bool = False
+    latest: dict | None = None
+
+    @property
+    def intent(self):
+        text = self.request.strip()
+        if STOP.search(text):
+            return None
+        if SNAPSHOT.search(text):
+            return "capture"
+        if INSPECT.search(text) or WATCH.search(text):
+            return "observe"
+        if OPEN_REQUEST.search(text):
+            return "navigate"
+        if CLICK_REQUEST.search(text) and not re.search(r"怎么|如何|不要|别|不用|先不", text):
+            return "click"
+        return None
 
     @property
     def wants_click(self):
-        return bool(REQUEST.search(self.request) and not NEGATIVE.search(self.request))
+        return self.intent == "click"
 
-    def record(self, operation, args, code):
+    def record(self, operation, args, code, data=None):
+        payload = data or {}
         if operation == "scene_capture" and args.get("source") == "browser":
-            if code == "OK" and args.get("question", "").strip() and args.get("format") == "png":
-                self.analyzed = True
+            if code == "OK" and args.get("format") == "png":
+                self.captured = payload.get("preview") is True
+                self.analyzed = bool(args.get("question", "").strip() and payload.get("text", "").strip())
+                self.latest = payload.get("page") or self.latest
+            elif self.intent == "capture":
+                self.last_error = code
             return
         if operation != "browser":
             return
         action = args["action"]
         if action == "observe":
-            if code == "OK":
+            if code == "OK" and not payload.get("blank"):
                 self.observed = True
+                self.latest = payload if payload.get("tab_id") is not None else self.latest
             return
-        if action in {"chrome_address","chrome_new","chrome_switch","chrome_back","chrome_forward"} and code == "OK":
+        if action in NAV and code == "OK":
             self.navigated = True
-        if action in CLICK:
+        if action in CLICK or action in NAV:
             self.last_error = "" if code == "OK" else code
-            if code == "OK":
-                self.dispatched = True
-                self.canvas = action in ("visual_click", "canvas_click")
+        if action in CLICK and code == "OK":
+            self.dispatched = True
+            self.canvas = payload.get("hit") == "canvas" or action == "canvas_click"
         if code == "OK" and action != "chrome_list":
-            self.observed = self.analyzed = False
+            self.observed = self.analyzed = self.captured = False
+            self.latest = None
 
     def answer(self, text):
-        # Never treat an old assistant message, a screenshot or an SDK completion as a click.
-        if not (self.dispatched or self.navigated) and re.search(r"已(?:经)?(?:帮你)?(?:打开|切换|进入)", text):
-            return "这轮没有成功打开或切换网页的记录，当前页面仍需核对。"
         if self.last_error:
-            return ("先前已发送点击，但最后一次点击未完成。" if self.dispatched else "这轮点击没有成功。") + hint(self.last_error)
-        if not self.dispatched and (self.wants_click or CLAIM.search(text)):
+            sent = "先前已发送点击，但最后一次点击未完成。" if self.dispatched else "这轮网页操作没有完成。"
+            return sent + hint(self.last_error)
+        if self.intent == "capture" and not self.captured:
+            return "本轮没有取得可打开的截图。"
+        if self.intent == "observe" and not self.observed:
+            return "本轮没有读取到当前网页。"
+        if self.intent == "navigate" and not (self.navigated or self.dispatched or self.observed):
+            return "本轮没有核实目标网页是否已打开。"
+        if not (self.dispatched or self.navigated) and (self.wants_click or COMPLETION.search(text)):
             if self.mode == "ask":
                 return "当前是禁止执行模式，没有点击。可以在输入栏切换到询问执行或自由执行。"
-            return "这轮没有可核实的点击记录，无法确认目标已打开。请保持目标页面可见，再指定要点的入口。"
-        if self.navigated and not (self.observed or self.analyzed or self.dispatched) and re.search(r"页面|加载完|看到了|游戏已",text):
-            return "已经发送导航请求，还没有读取新页面，无法确认加载结果。"
-        if self.dispatched and not (self.observed or self.analyzed):
-            return "已向网页发送点击，还没有重新查看页面，无法确认点击结果。"
+            return "这轮没有可核实的点击记录。请保持目标页面可见，再指定要点的入口。"
+        if (self.dispatched or self.navigated) and not (self.observed or self.analyzed):
+            return "已发送网页操作，还没有读取操作后的页面，无法确认结果。"
         if self.dispatched and self.canvas and not self.analyzed and re.search(r"已落子|落子成功|棋子已", text):
             return "已向网页发送点击，还需要新的棋盘截图才能确认是否落子。"
-        if VISION.search(text) and not self.analyzed:
-            return "本轮没有取得可核实的最新画面，无法确认画面内容。"
+        if SCREEN_CLAIM.search(text) and not self.analyzed:
+            return "本轮没有分析当前网页的画面，无法确认画面内容。"
         return text

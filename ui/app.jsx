@@ -396,15 +396,17 @@ export default function App() {
     }
   }
 
+  const floatingTab=web?.pageReadable ? web.tabs.find(tab=>tab.id===web.current) : null;
   const showFloating = area === 'browser' && webChat && webBinding && webBinding === current && !approvals.length;
   useEffect(() => {
     if (showFloating) window.desktop.floatingChat({
       epoch: state.epoch, title: conversation?.title || '网页对话', conversationId: current,
       rows: rows.slice(-16).map(row => ({ ...row, body: row.body.slice(0, 10000),
         blocks: row.body.length > 10000 ? null : row.blocks })),
+        page: floatingTab ? {title:floatingTab.title, loading:floatingTab.loading,lastRead:web.lastRead} : null,
         draft, online, mode, running: Boolean(activeRun), busy: Boolean(activeRun || sending),
     }).catch(display);
-  }, [showFloating, state.epoch, current, conversation?.title, rows, draft, online, mode, activeRun, sending]);
+  }, [showFloating, state.epoch, current, conversation?.title, rows, draft, online, mode, activeRun, sending, floatingTab?.id, floatingTab?.title, floatingTab?.loading, web?.lastRead]);
   useEffect(() => {
     if (!showFloating) window.desktop.floatingChat(null).catch(() => {});
   }, [showFloating]);
@@ -620,7 +622,7 @@ export default function App() {
     if (readerActivity?.id===book && state.rights['reader.read']) reportActivity('reader',bindings.reader,readerActivity);
   }, [readerActivity,book,state.rights['reader.read'],bindings.reader,state.epoch]);
   useEffect(() => {
-    if (webReading && !webTab?.loading && area==='browser') reportActivity('browser',webBinding,{});
+    if (webBinding && area==='browser') reportActivity('browser',webBinding,{});
   }, [area,webReading,webBinding,webTab?.id,webTab?.url,webTab?.title,webTab?.loading,state.epoch]);
   useEffect(() => {
     if (!video || !videoReading || !videoBinding) return;

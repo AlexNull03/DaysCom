@@ -39,6 +39,8 @@ class Browser {
     this.view = null;
     this.bounds = null;
     this.binding = null;
+    this.interaction = 0;
+    this.changes = [];
     this.db = new DatabaseSync(path.join(dataDir, profile, 'browser.db'));
     this.db.exec(`CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY,kind TEXT,url TEXT,title TEXT,created INTEGER);
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT);`);
@@ -75,7 +77,7 @@ class Browser {
 
   snapshot() {
     return { current: this.id, control: this.control.state, read: this.control.read, pageReadable:Boolean(this.control.grant()?.read),
-      aiActive: Boolean(this.control.runId), settings: this.settings,
+      aiActive: Boolean(this.control.runId), lastRead:this.control.lastRead, settings: this.settings,
       tabs: [...this.tabs.values()].map(({ id, view, error, url }) => {
         const wc = view.webContents;
         return { id, title: wc.getTitle() || url || '新标签页', url, error, loading: wc.isLoading(),
@@ -96,12 +98,15 @@ class Browser {
     this.tabs.set(id, tab);
     const active = () => !this.disposed && this.tabs.has(id);
     wc.setWindowOpenHandler(({ url: next }) => {
-      if (safeURL(next) && active() && this.tabs.size < 24) this.create(next);
+      if (safeURL(next) && active() && this.id===id && this.tabs.size < 24) this.create(next);
       return { action: 'deny' };
     });
     const guard = (event, next) => { if (!safeURL(next)) event.preventDefault(); };
     wc.on('will-navigate', guard);
     wc.on('will-redirect', guard);
+    wc.on('did-start-navigation', (_event, _url, inPlace, main) => {
+      if (active() && this.id===id && main && !inPlace) this.resetGrant();
+    });
     wc.on('did-start-loading', () => { if (active()) this.publish(); });
     wc.on('did-stop-loading', () => { if (active()) this.publish(); });
     wc.on('did-fail-load', (_, code, _reason, _url, main) => {
@@ -115,7 +120,7 @@ class Browser {
     });
     const visited = url => {
       if (!active() || !safeURL(url)) return;
-      if (this.id === id) this.resetGrant();
+      if (this.id === id) this.resetGrant('navigation',id);
       tab.error = null; tab.url = url;
       wc.setZoomFactor(Number(this.settings.zoom) / 100);
       this.db.prepare("INSERT INTO links(kind,url,title,created) VALUES('history',?,?,?)").run(url, wc.getTitle().slice(0, 256), Date.now());
@@ -134,19 +139,21 @@ class Browser {
       this.window.webContents.focus();
       this.window.webContents.send('dayscom:event', { event: 'browser.shortcut', key: input.key.toLowerCase() });
     });
-    this.resetGrant(fromAgent);
     this.id = id;
+    this.resetGrant('tab_opened',id);
     if (url) this.navigate(tab, url, fromAgent);
     this.layout(); this.publish();
   }
 
-  resetGrant() {
-    this.control.generation++;
+  resetGrant(type = 'navigation', id = this.id) {
+    this.control.invalidatePage();
+    this.changes.push({type,tab_id:id,sequence:this.control.generation});
+    if (this.changes.length>24) this.changes.shift();
   }
 
   navigate(tab, url, fromAgent = false) {
     if (!safeURL(url)) throw new Error('网址格式无效。');
-    this.resetGrant(fromAgent);
+    if (this.id===tab.id) this.resetGrant();
     tab.url = url; tab.error = null;
     tab.view.webContents.loadURL(url).catch(() => {});
     this.layout();
@@ -170,7 +177,7 @@ class Browser {
         this.close(next.id); break;
       case 'chrome_switch':
         if (!next) throw new Error('标签页已关闭。');
-        this.resetGrant(true); this.id = next.id; break;
+        this.id = next.id; this.resetGrant('tab_switched'); break;
       case 'chrome_move': {
         if (!next || !/^\d{1,2}$/.test(value)) throw new Error('请提供标签编号及目标顺序。');
         const order=[...this.tabs.keys()].filter(id=>id!==target);
@@ -188,7 +195,7 @@ class Browser {
         this.navigate(tab,url,true);
         break;
       }
-      case 'chrome_refresh': if (tab?.url) { this.resetGrant(true); wc.reload(); } break;
+      case 'chrome_refresh': if (tab?.url) { this.resetGrant(); wc.reload(); } break;
       case 'chrome_back':
       case 'chrome_forward': {
         const history=wc?.navigationHistory;
@@ -197,11 +204,11 @@ class Browser {
         if (!targetEntry || !tab.url || new URL(targetEntry.url).origin!==new URL(tab.url).origin) {
           throw new Error('只能在当前站点内前进或后退。');
         }
-        this.resetGrant(true); history.goToOffset(offset); break;
+        this.resetGrant(); history.goToOffset(offset); break;
       }
       default: throw new Error('未知浏览器控件操作。');
     }
-    this.layout(); this.publish(); return tabs();
+    this.layout(); this.publish(); return {...tabs(),active:this.control.publicPage()};
   }
 
   layout() {
@@ -223,7 +230,7 @@ class Browser {
     const tab = this.tabs.get(id);
     if (!tab) return;
     if (tab.url) this.closed = [...this.closed, tab.url].slice(-20);
-    if (id === this.id) this.resetGrant();
+    if (id === this.id) this.resetGrant('tab_closed',id);
     this.tabs.delete(id);
     if (this.id === id) this.id = [...this.tabs.keys()].at(-1) ?? null;
     this.layout();
@@ -249,12 +256,15 @@ class Browser {
       const kind = args.kind === 'history' ? 'history' : 'bookmark';
       return this.db.prepare('SELECT * FROM links WHERE kind=? AND (instr(lower(title),lower(?)) OR instr(lower(url),lower(?))) ORDER BY id DESC LIMIT 500').all(kind, args.query, args.query);
     }
+    if (['new','restore','select','close','go','back','forward','refresh','stop','settings','settings.save'].includes(method)) {
+      this.interaction++;
+    }
     switch (method) {
       case 'state': break;
       case 'new': this.create(); break;
       case 'restore': if (this.closed.length) this.create(this.closed.pop()); break;
       case 'close': this.close(args.id); break;
-      case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.resetGrant(); this.id = args.id; } break;
+      case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.id = args.id; this.resetGrant('tab_switched'); } break;
       case 'control': {
         this.control.change(args.command);
         if (['start','stop','read','disable'].includes(args.command)) {

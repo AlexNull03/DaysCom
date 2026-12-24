@@ -34,6 +34,10 @@ export default function FloatingChat() {
       <IconButton icon={Minus} label="收成一行" onClick={toggle} />
       <IconButton icon={Globe2} label="联网搜索" aria-pressed={data.online} onClick={() => window.floating.action('online')} />
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={() => window.floating.action('main')} /></header>}
+    {!compact && data.page && <small className="floating-page ellipsis" title={data.page.title}>
+      {data.page.loading ? '正在载入网页' : '当前网页'} · {data.page.title}
+      {data.page.lastRead && ' · 取证 '+new Date(data.page.lastRead).toLocaleTimeString()}
+    </small>}
     {!compact && <section className="floating-messages" aria-label="网页对话记录" ref={scroll}>
       {data.rows.map(row => <article key={row.id} className="video-chat-row">
         <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>

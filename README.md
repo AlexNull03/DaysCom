@@ -60,13 +60,13 @@ npm.cmd run test:desktop
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.8**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.8 修订规范](doc/0.1.8%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
+当前开发版为 **0.1.9**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.9 修订规范](doc/0.1.9%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
 
-三个 Windows 分发形态：`DaysCom-0.1.8-Setup.exe` 安装到当前用户，`DaysCom-0.1.8-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.8.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
+三个 Windows 分发形态：`DaysCom-0.1.9-Setup.exe` 安装到当前用户，`DaysCom-0.1.9-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.9.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.8/DaysCom.exe).Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.9/DaysCom.exe).Path
 node tests/desktop.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive

@@ -1,5 +1,6 @@
 """Public, fixed guidance. Never include tool payloads, supplier bodies or paths."""
 HINTS={
+    "STATUS_FALLBACK":"状态整理服务未返回，已使用本机状态。",
     "CONTEXT_REQUIRED":"打开并挂载对应资料或网页，并检查当前对话的共享开关。",
     "PERMISSION_DENIED":"此动作未授权或需要由你手动完成；检查对应场景开关。",
     "STALE_TARGET":"页面、资源或授权已变化；重新观察或选择目标后再试。",

@@ -556,6 +556,8 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
   .settings-fields .check-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 .floating-chat { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100vh; background:var(--background,#141826); }
+.floating-chat:has(> .floating-page) { grid-template-rows:auto auto minmax(0,1fr) auto; }
+.floating-page { padding:6px 14px; color:var(--muted); border-bottom:1px solid var(--line); }
 .floating-chat > header,.floating-chat > form { display:flex; align-items:center; gap:9px; padding:10px 14px; background:var(--surface,#202437); }
 .floating-chat > header strong,.floating-chat textarea { flex:1; min-width:0; }
 .floating-chat textarea { resize:vertical; max-height:130px; }

@@ -26,6 +26,7 @@ await mkdir(evidence, { recursive: true });
 await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
 
 const recorded = [];
+let releaseDelayedNavigation;
 const gameHTML=`<canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
       <output aria-label="棋局">未落子</output><script>
       const board=document.querySelector('canvas'),ctx=board.getContext('2d');
@@ -41,6 +42,16 @@ const iframeGame=createServer((_req,res)=>{
 await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
 const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/fixture.mp4') {
+    res.setHeader('Content-Type','video/mp4');
+    res.end(await readFile(video));return;
+  }
+  if (req.url==='/switch-a' || req.url==='/switch-b') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    const media = req.url==='/switch-b' ? '<video controls muted autoplay loop src="/fixture.mp4" style="width:520px;height:300px"></video>' : '';
+    const background=req.url==='/switch-b'?'#456688':'#bb4411';
+    res.end('<title>同名页面</title><body style="background:'+background+'">'+media+'</body>');return;
+  }
   if (req.url==='/portal') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<title>本机游戏详情</title><p>账号 123456789</p><a href="/frame-game"><img alt="按此进入游戏" width="80" height="50"></a>
@@ -138,6 +149,30 @@ const mock = createServer(async (req, res) => {
     const reply=JSON.parse(finish.content);
     event({content:reply.ok?'场景写入成功。':'场景写入失败 · '+reply.error?.code});
     event({},'stop');end();return;
+  }
+  if (prompt==='帮我打开延迟测试') {
+    const call=payload.messages.findLast(m=>m.role==='tool');
+    if (call) {
+      const result=JSON.parse(call.content);
+      assert.equal(result.error?.code,'STALE_TARGET');
+      event({content:'延迟操作已撤销。'});event({},'stop');end();return;
+    }
+    await new Promise(resolve=>{releaseDelayedNavigation=resolve;res.once('close',resolve);});
+    releaseDelayedNavigation=null;
+    if (res.destroyed) return;
+    event({tool_calls:[{index:0,id:'delayed-navigation',type:'function',function:{name:'browser_action',
+      arguments:JSON.stringify({action:'chrome_address',target:'',value:new URL('/portal',base).href})}}]});
+    event({},'tool_calls');end();return;
+  }
+  if (prompt==='帮我打开测试网站') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    if (!calls.length) {
+      assert.equal(payload.tool_choice?.function?.name,'browser_action');
+      event({tool_calls:[{index:0,id:'open-site',type:'function',function:{name:'browser_action',
+        arguments:JSON.stringify({action:'chrome_address',target:'',value:new URL('/switch-a',base).href})}}]});
+      event({},'tool_calls');end();return;
+    }
+    event({content:'已打开测试网站。接下来想点开什么？'});event({},'stop');end();return;
   }
   if (prompt==='询问滚动') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
@@ -744,7 +779,7 @@ try {
   await show('本机游戏详情');
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('校验页面边界');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await popup.getByText(/这轮点击没有成功。未命中/).waitFor();
+  await popup.getByText(/这轮网页操作没有完成。未命中/).waitFor();
   assert.equal(new URL(web.url()).pathname,'/portal');
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('详情入口联调');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
@@ -799,6 +834,59 @@ try {
   assert.ok(!confirmations.some(t=>t?.includes('请求通过地址栏')));
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
+  await get('打开网页对话').click();
+  popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
+    await app.waitForEvent('window',{predicate:w=>w!==page});
+  await popup.getByLabel('执行权限').selectOption('free');
+  await popup.waitForFunction(()=>document.querySelector('.permission-select').value==='free');
+  const popupSend=async text=>{
+    await popup.getByRole('textbox',{name:'网页对话消息'}).fill(text);
+    await popup.getByRole('button',{name:'发送网页消息'}).click();
+  };
+  await get('新建标签页').click();
+  await popupSend('帮我打开测试网站');
+  await popup.getByText('已打开测试网站。接下来想点开什么？',{exact:true}).waitFor();
+  await popupSend('你再看看');
+  await popup.getByText(/还没有读到可见播放器/).waitFor();
+  await get('新建标签页').click();
+  await addressInput.fill(new URL('/switch-b',base).href);
+  await addressInput.press('Enter');
+  await show('同名页面');
+  await page.waitForFunction(()=>document.querySelectorAll('.web-tab').length>=3);
+  let episode;
+  for (let i=0;i<50 && !episode;i++) {
+    episode=app.context().pages().find(w=>w.url().endsWith('/switch-b'));
+    if (!episode) await new Promise(r=>setTimeout(r,100));
+  }
+  await episode.waitForFunction(()=>document.querySelector('video')?.readyState>=2);
+  await popupSend('你知道我在看什么电影嘛');
+  await popup.getByText(/可见播放器正在播放/).waitFor();
+  await popupSend('你现在截屏');
+  await popup.getByText('已保存当前网页截图。可点击本条消息里的素材查看。',{exact:true}).waitFor();
+  await popup.getByRole('button',{name:/查看素材 · 网页 · 可见截图 · 同名页面/}).click();
+  const currentImage=await app.evaluate(()=>global.openedEvidence);
+  const pixel=await app.evaluate(({nativeImage},file)=>{
+    const shot=nativeImage.createFromPath(file), size=shot.getSize();
+    return [...shot.crop({x:size.width-10,y:size.height-10,width:1,height:1}).toBitmap().subarray(0,3)];
+  },currentImage);
+  assert.deepEqual(pixel,[136,102,69]);
+  assert.deepEqual((await readFile(currentImage)).subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+  assert.ok(!recorded.some(({messages})=>messages.at(-1)?.content==='你现在截屏' ||
+    messages.at(-1)?.content==='你知道我在看什么电影嘛'));
+  await popupSend('帮我打开延迟测试');
+  for (let i=0;i<60 && !releaseDelayedNavigation;i++) await new Promise(r=>setTimeout(r,50));
+  assert.ok(releaseDelayedNavigation);
+  await page.locator('.web-tab button[title="同名页面"]').first().click();
+  await page.waitForFunction(()=>document.querySelector('.web-tab.selected button')?.title==='同名页面' &&
+    document.querySelector('input[aria-label="网址或搜索词"]')?.value.endsWith('/switch-a'));
+  releaseDelayedNavigation();
+  await popup.getByText(/这轮网页操作没有完成。页面/).waitFor();
+  assert.match(await addressInput.inputValue(),/\/switch-a$/);
+  await Promise.all([popup.waitForEvent('close'),
+    app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
+  await addressInput.fill(new URL('/example',base).href);
+  await addressInput.press('Enter');
+  await show('本机试验页面');
   await get('加入书签').click();
   await show('已加入书签。');
   await get('新建标签页').click();

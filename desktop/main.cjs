@@ -67,14 +67,16 @@ function notify(value) {
     activeMedia.add(value.trace);
     prepareMedia(value).then(async data => {
       if (!activeMedia.has(value.trace)) return;
+      if (data?.page) browser.control.validate(value.grant,data.page);
       if (data && value.retain && value.epoch === profileEpoch && profileId) {
         try { data.evidence=await evidence.keep(profileRoot(),profileId,value.conversation,data.path); }
         catch { data.preview_warning='本地素材预览未保存，分析仍可继续。'; }
       }
+      if (data?.page) browser.control.validate(value.grant,data.page);
       if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
     }).catch(error => owner.send('media.complete', {
-      trace: value.trace, code: ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY'].includes(error.code)?error.code:'MEDIA_UNAVAILABLE',
-      error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY'].includes(error.code))
+      trace: value.trace, code: ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY','PERMISSION_DENIED','STALE_TARGET','PAGE_LOADING'].includes(error.code)?error.code:'MEDIA_UNAVAILABLE',
+      error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY','PERMISSION_DENIED','STALE_TARGET','PAGE_LOADING'].includes(error.code))
         ? error.message.slice(0,180) : '媒体已更换、未授权或超出接口大小限制。请检查原文件及范围。',
     }, value.epoch).catch(() => {}));
     return;
@@ -91,6 +93,15 @@ function notify(value) {
     const owner = bridge;
     const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
     if (!browser || value.epoch !== profileEpoch) { reply({ failed: true }); return; }
+    if (value.check_only) {
+      try {
+        const grant=browser.control.validate(value.grant,value.expected);
+        reply({data:{grant,page:browser.control.publicPage()}});
+      } catch (error) {
+        reply({failed:true,code:error.code,reason:error.message});
+      }
+      return;
+    }
     browser.control.run(value).then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
       reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' }));
     return;
@@ -114,7 +125,7 @@ async function prepareMedia({ trace, epoch, source, id, start, end, format, gran
       if (!activeMedia.has(trace) || browser!==owner || epoch!==profileEpoch ||
           owner.control.grant()?.generation!==target.generation) throw new Error('网页已变更。');
       mediaFiles.set(trace,folder);
-      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图'),vision:sample.vision};
+      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图'),vision:sample.vision,page:sample.page};
     } catch (error) {
       await rm(folder,{recursive:true,force:true}).catch(()=>{});
       throw error;
@@ -375,9 +386,8 @@ if (!app.requestSingleInstanceLock()) {
         } else if (params.kind === 'reader') {
           params = { ...params, event:{ ...params.event, name:reader.get(params.event.id,epoch).name } };
         } else if (params.kind === 'browser') {
-          const tab=browser?.tabs.get(browser.id);
-          if (!tab || !browser.control.grant()?.read || tab.view.webContents.isLoading()) return {ok:true,data:false};
-          params = { ...params, event:{title:tab.view.webContents.getTitle()} };
+          const grant=browser?.binding===params.id && browser.control.grant();
+          params = grant ? {...params,event:browser.control.publicPage()} : {...params,clear:true};
         }
       }
       if (method==='proactive.tick' && params.observations && epoch===profileEpoch) {
@@ -393,6 +403,10 @@ if (!app.requestSingleInstanceLock()) {
         const context = params.video ? video.snapshot(params.video, epoch) : null;
         const reading = params.reading ? {...params.reading, name: reader.get(params.reading.id,epoch).name} : null;
         const web = params.web && browser?.binding===params.id ? browser.control.grant() : null;
+        if (web) {
+          web.page=browser.control.publicPage();
+          web.changes=browser.changes.slice(-12);
+        }
         if (method==='scene.scan' && params.source==='browser' && !web?.read) {
           return {ok:false,error:{code:'CONTEXT_REQUIRED',message:'请先显示已挂载的网页并打开 AI 阅读共享。'}};
         }
