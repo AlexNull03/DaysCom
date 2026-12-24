@@ -47,8 +47,10 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r['author'] for r in self.app.diary_query(record)['entries']},{'ai','user'})
 
     async def test_revoke_during_approval(self):
-        self.app.runs['run'] = (asyncio.current_task(),'conversation')
-        context = ToolContext(self.app,'run','ask',False,{'base_url':'https://example.com'},None,'fixture',0,scene='diary')
+        cid=self.app.conversation_new({})['id']
+        self.app.planner_bind({'kind':'diary','id':cid})
+        self.app.runs['run'] = (asyncio.current_task(),cid)
+        context = ToolContext(self.app,'run','ask',False,{'base_url':'https://example.com'},None,'fixture',0,conversation=cid)
         tool = next(d for d in DEFINITIONS if d.name == 'planner_query')
         self.app.planner_permission({'key':'diary.read','enabled':True})
         task = asyncio.create_task(self.app.tools.invoke(context,tool,dict(day='2026-12-20',kind='diary',zone='UTC')))
@@ -56,3 +58,29 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.app.planner_permission({'key':'diary.read','enabled':False})
         self.app.tools.decide(self.events[-1]['approval_id'],True)
         self.assertEqual((await task)['error']['code'],'PERMISSION_DENIED')
+
+    async def test_free_mode_in_bound_main_chat_without_per_write_approval(self):
+        import json
+        cid=self.app.conversation_new({})['id']
+        self.app.runs['run']=(asyncio.current_task(),cid)
+        context=ToolContext(self.app,'run','free',False,{},None,'fixture',0,conversation=cid)
+        tool=next(item for item in DEFINITIONS if item.name=='planner_change')
+        async def change(kind,**payload):
+            return await self.app.tools.invoke(context,tool,{'kind':kind,'payload':json.dumps(payload)})
+        self.assertEqual((await change('diary',day='2026-12-24',body='test'))['error']['code'],'CONTEXT_REQUIRED')
+        for kind in ('diary','calendar'):
+            self.app.planner_bind({'kind':kind,'id':cid})
+            self.app.planner_permission({'key':kind+'.write','enabled':True})
+        human=self.app.diary_change({'day':'2026-12-24','body':'user text'})['id']
+        self.assertEqual((await change('diary',id=human,revision=1,day='2026-12-24',body='overwrite'))['error']['code'],'PERMISSION_DENIED')
+        ai=await change('diary',day='2026-12-24',body='AI entry')
+        self.assertTrue(ai['ok'])
+        calendar=await change('calendar',title='Test',zone='UTC',start='2026-12-24T09:00',end='2026-12-24T10:00')
+        self.assertTrue(calendar['ok'])
+        self.assertTrue((await change('calendar',id=calendar['data']['id'],scope='series',revision=1,title='Renamed'))['ok'])
+        rows=self.app.calendar_query({'from':'2026-12-24','to':'2026-12-25','zone':'UTC'})
+        self.assertEqual(rows[0]['title'],'Renamed')
+        self.assertEqual(rows[0]['start'],'2026-12-24T09:00')
+        self.assertFalse(any(e['event']=='approval' for e in self.events))
+        self.app.planner_bind({'kind':'diary','id':None})
+        self.assertEqual((await change('diary',day='2026-12-24',body='test'))['error']['code'],'CONTEXT_REQUIRED')

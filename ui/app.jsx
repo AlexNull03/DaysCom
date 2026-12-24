@@ -426,7 +426,10 @@ export default function App() {
     if (action === 'delete' && !await window.desktop.confirm('删除会话', `删除「${row.title}」？`,
       '此操作不可撤销。该会话中的消息、草稿和仍在进行的回复会被移除。')) return;
     if (row.id === R.current) await persistDraft();
-    await call(`conversation.${action}`, { id: row.id, confirmed: true });
+    const changed=await call(`conversation.${action}`, { id: row.id, confirmed: true });
+    if (action==='delete' || action==='archive' && changed.archived) {
+      setBindings(previous=>Object.fromEntries(Object.entries(previous).filter(([,v])=>v!==row.id)));
+    }
     const next = await refresh();
     if (action === 'delete' && row.id === webBinding) await detachWeb();
     if (action === 'delete' && row.id === videoBinding) {
@@ -446,20 +449,16 @@ export default function App() {
     if (!id) id = await newConversation();
     else await choose(id);
     if (!id) return;
+    if (['calendar','diary'].includes(kind)) await call('planner.bind',{kind,id},R.epoch);
     setBindings(old => ({...old,[kind]:id})); setSceneChat(kind); setArea(kind); setModal(null);
     if (!wide) setRight(false);
   }
 
   async function webControl(command) {
-    if (command==='start' && !await window.desktop.confirm('启用 Browser Use',
-      '允许挂载的对话操作 DaysCom 浏览器和普通网页？',
-      '导航与标签操作不再逐次确认。可随时暂停或终止。不会获得登录、付款、删除或系统操作权限。')) return;
     const response = await window.desktop.browser('control', { command }, state.epoch);
     setWeb(unwrap(response));
   }
   async function changeMode(value) {
-    if (value==='free' && mode!=='free' && !await window.desktop.confirm('启用自由执行',
-      '允许 Agent 在已授权工作区创建文件和目录，无需逐项确认？','外发、覆盖、移动、删除及任意宿主命令不在此权限内。')) return;
     setMode(value);
   }
   function updateWeb(next) {
@@ -745,18 +744,9 @@ export default function App() {
             epoch={state.epoch} allowOpen={Boolean(user)} guard={readerGuard} reference={readerReference} openServices={showServices} onActivity={setReaderActivity}
             onResource={id=>{setBook(id);setBindings(old=>({...old,reader:null}));setSceneChat('');}} />
         </Suspense></Recover>}
-      {area === 'video' && video && videoChat && videoBinding === current && connection === 'ready' && !switching &&
-        <VideoChat name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
-          submit={() => submit({})} run={activeRun} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
-          stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
-          close={() => setVideoChat(false)} main={() => setArea('chat')} />}
       {connection === 'ready' && user && !switching && (browserUsed || area === 'browser') &&
         <BrowserPane key={`web/${state.profile}`} epoch={state.epoch} shown={area === 'browser'}
           onChange={updateWeb} overlay={Boolean(nativeOverlay || modal || approval || side || (!wide && rightShown))} openSearch={() => setModal('search')} />}
-      {localScene && sceneChat === area && linked?.id === current && <VideoChat scene={activeArea[1]} name={linked.title}
-        rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
-        submit={() => submit({scene:area})} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
-        close={() => setSceneChat('')} main={() => setArea('chat')}/>}
       <nav className="mobile-bar" aria-label="功能导航">
         {areas.map(([id, label, Icon]) => <button type="button" key={id} aria-current={area === id ? 'page' : undefined}
           onClick={() => openArea(id)}><Icon size={18} strokeWidth={1.7} /><span>{label}</span></button>)}
@@ -767,7 +757,8 @@ export default function App() {
       openSettings={showModelSettings} workspace={() => setModal('workspace')}
       scene={localScene ? {available:area !== 'reader' || Boolean(book),kind:area,label:activeArea[1],linked,select:()=>setModal('scene-binding'),
         chat:direct(()=>linked ? attachScene(linked.id) : setModal('scene-binding')),
-        detach:()=>{setBindings(old => ({...old,[area]:null}));setSceneChat('');},
+        detach:direct(async()=>{if (['calendar','diary'].includes(area)) await call('planner.bind',{kind:area,id:null},R.epoch);
+          setBindings(old => ({...old,[area]:null}));setSceneChat('');}),
         permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();}),
         review:bindings.reader && area==='reader' ? direct(()=>reviewScene('reader',bindings.reader)) : null} : null}
       web={area === 'browser' && web ? { ...web, bound: state.conversations.find(c => c.id === webBinding),
@@ -786,6 +777,17 @@ export default function App() {
         }) } : null} />
     {wide && !hiddenLeft && handleDivider('left',leftWidth,setLeftWidth)}
     {wide && rightShown && handleDivider('right',rightWidth,setRightWidth)}
+    <div className="workbench-float-layer">
+      {area==='video' && video && videoChat && videoBinding===current && connection==='ready' && !switching &&
+        <VideoChat key={`video/${current}`} name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
+          submit={() => submit({})} run={activeRun} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
+          stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
+          close={() => setVideoChat(false)} main={() => setArea('chat')} />}
+      {localScene && sceneChat===area && linked?.id===current && <VideoChat key={`${area}/${current}`} scene={activeArea[1]} name={linked.title}
+        rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
+        submit={() => submit({scene:area})} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
+        close={() => setSceneChat('')} main={() => setArea('chat')}/>}
+    </div>
     {modal === 'search' && <Palette items={commands} close={() => setModal(null)} execute={direct(async item => { setModal(null); await item.run(); })} />}
     {modal === 'users' && <Profiles profiles={state.profiles} current={state.profile} {...profileActions}
       close={() => setModal(null)} />}

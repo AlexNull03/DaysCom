@@ -616,3 +616,5 @@ button[aria-pressed=true].icon-button { color:#aec7ff; background:#82a1ff25; }
 .tool-record dd { margin:0; min-width:0; }
 .tool-record pre { padding:6px 8px; margin:0; max-height:160px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 .video-chat-grip {user-select:none;min-width:24px;cursor:grab;}
+.workbench-float-layer {position:absolute;inset:0;z-index:27;pointer-events:none;}
+.workbench-float-layer > .video-chat {pointer-events:auto;max-width:calc(100% - 8px);}

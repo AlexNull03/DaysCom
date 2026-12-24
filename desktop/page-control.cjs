@@ -81,12 +81,30 @@ function canvasHit(x,y) {
   let node=document.elementFromPoint(x,y);
   for (let depth=0;node?.tagName==='IFRAME' && depth<2;depth++) {
     const rect=node.getBoundingClientRect(), doc=node.contentDocument;
-    if (!doc || doc.querySelector(sensitive) || Math.abs(rect.width-node.offsetWidth)>1 ||
-        Math.abs(rect.height-node.offsetHeight)>1) return false;
+    if (Math.abs(rect.width-node.offsetWidth)>1 || Math.abs(rect.height-node.offsetHeight)>1 ||
+        getComputedStyle(node).transform!=='none') return false;
+    if (!doc) {
+      // Identify an unambiguous direct child; never use a model-provided URL or frame ID.
+      if (depth!==0 || !/^https?:/.test(node.src) || node.srcdoc ||
+          [...document.querySelectorAll('iframe')].filter(frame=>frame.src===node.src && frame.name===node.name).length!==1) return false;
+      const childX=x-rect.left-node.clientLeft,childY=y-rect.top-node.clientTop;
+      return childX>=0 && childY>=0 && childX<node.clientWidth && childY<node.clientHeight
+        ? {src:node.src,name:node.name,x:childX,y:childY} : false;
+    }
+    if (doc.querySelector(sensitive)) return false;
     x-=rect.left+node.clientLeft;y-=rect.top+node.clientTop;
     node=doc.elementFromPoint(x,y);
   }
   return node?.tagName==='CANVAS' && !node.closest('a,button,form,[role=button],[contenteditable]') &&
+    getComputedStyle(node).visibility==='visible';
+}
+
+function childCanvasHit(x,y) {
+  // Executed as a fixed, read-only probe. No content or model-provided script is returned.
+  if (x<0 || y<0 || x>=innerWidth || y>=innerHeight ||
+      document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')) return false;
+  const node=document.elementFromPoint(x,y);
+  return node?.tagName==='CANVAS' && !node.closest('form,a,button,[role=button],[contenteditable]') &&
     getComputedStyle(node).visibility==='visible';
 }
 
@@ -247,20 +265,38 @@ class PageControl {
     const coords=/^(\d{1,5}),(\d{1,5})$/.exec(args.value);
     if (!coords) throw Object.assign(new Error('请提供截图像素坐标 x,y。'),{code:'INVALID_ARGUMENT'});
     const [x,y]=coords.slice(1).map(Number);
-    const check=()=>this.state==='shared' && this.foreground() && wc===this.browser.view?.webContents
+    const check=()=>['running','shared'].includes(this.state) && this.foreground() && wc===this.browser.view?.webContents
       && this.grant()?.write && this.grant()?.generation===current.generation && this.chromeGeneration===current.chromeGeneration
       && this.runId===request.run_id && !wc.isLoading();
     if (!shot || shot.id!==args.target || shot.wc!==wc || shot.generation!==current.generation ||
         shot.until<Date.now() || x>=shot.width || y>=shot.height) {
-      throw Object.assign(new Error('需要在前台进入「与 AI 一起使用」，并使用同一轮最新截图标识。'),{code:'VISUAL_TARGET_STALE'});
+      throw Object.assign(new Error('需要打开 Browser Use，并使用同一轮最新截图标识。'),{code:'VISUAL_TARGET_STALE'});
     }
-    if (!check()) throw Object.assign(new Error('请将 DaysCom 带到前台并保持共同使用，未发送点击。'),{code:'BROWSER_NOT_VISIBLE'});
+    if (!check()) throw Object.assign(new Error('请将 DaysCom 带到前台并保持 Browser Use 开启，未发送点击。'),{code:'BROWSER_NOT_VISIBLE'});
     const px=x*shot.viewport.width/shot.width,py=y*shot.viewport.height/shot.height;
-    const hit=await wc.executeJavaScriptInIsolatedWorld(999,[{code:`
+    const probe=()=>wc.executeJavaScriptInIsolatedWorld(999,[{code:`
       scrollX===${shot.viewport.x} && scrollY===${shot.viewport.y} && innerWidth===${shot.viewport.width} &&
       innerHeight===${shot.viewport.height} && (${canvasHit.toString()})(${px},${py})
     `}]);
-    if (!hit || this.visual.get(request.run_id)!==shot || !check()) {
+    const hit=await probe();
+    let routed=hit===true;
+    let verifiedFrame;
+    if (hit && typeof hit==='object' && check()) {
+      const parent=wc.mainFrame;
+      const matches=()=>parent.frames.filter(frame=>!frame.detached && frame.url===hit.src && frame.name===hit.name);
+      const frames=matches();
+      const frame=frames.length===1?frames[0]:null;
+      if (frame && Number.isFinite(hit.x) && Number.isFinite(hit.y)) {
+        try {
+          const found=await frame.executeJavaScript(`(${childCanvasHit.toString()})(${hit.x},${hit.y})`);
+          const latest=await probe(), still=matches();
+          routed=found===true && wc.mainFrame===parent && still.length===1 && still[0]===frame &&
+            JSON.stringify(latest)===JSON.stringify(hit);
+          if(routed) verifiedFrame=frame;
+        } catch { routed=false; }
+      }
+    }
+    if (!routed || this.visual.get(request.run_id)!==shot || !check()) {
       throw Object.assign(new Error('该点没有命中可操作的游戏画布，或画面已变化；请重新截图。'),{code:'VISUAL_TARGET_STALE'});
     }
     this.visual.delete(request.run_id);
@@ -268,12 +304,14 @@ class PageControl {
     // Electron requires a focused owning window. Only transfer focus within DaysCom.
     if (!this.browser.window.isFocused()) this.browser.window.focus();
     wc.focus();
-    if (!this.browser.window.isFocused() || !check()) {
+    if (!this.browser.window.isFocused() || !check() || verifiedFrame &&
+        (verifiedFrame.detached || verifiedFrame.url!==hit.src)) {
       throw Object.assign(new Error('DaysCom 未获得网页输入焦点，未发送点击。'),{code:'BROWSER_NOT_VISIBLE'});
     }
     wc.sendInputEvent({type:'mouseDown',...input});
     wc.sendInputEvent({type:'mouseUp',...input});
-    return {action:'canvas_click',x,y,verified:false,detail:'已发送一次鼠标点击。请重新截图核对是否落子。'};
+    return {action:'canvas_click',x,y,verified:false,frame:verifiedFrame?'cross_origin':'page',
+      detail:'已发送一次鼠标点击。请重新截图核对是否落子。'};
   }
 
   async capture(approved, format, visualRun) {
@@ -312,7 +350,7 @@ class PageControl {
     const bytes=image?image.toPNG():await wc.printToPDF({printBackground:true,preferCSSPageSize:false});
     if (wc!==check() || wc.getURL()!==url || !bytes.length || bytes.length>16*1024*1024) throw new Error('网页捕获失败。');
     let vision;
-    if (viewport && image && this.state==='shared') {
+    if (viewport && image && ['running','shared'].includes(this.state)) {
       const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
       const shot={id:randomUUID(),wc,generation:approved.generation,viewport,width,height,until:Date.now()+75000};
       this.visual.set(visualRun,shot);

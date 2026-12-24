@@ -51,16 +51,19 @@ DEFINITIONS = (
     Definition('memory_fragment','按允许的记忆编号分段读取用户来源，最多 3000 字符。来源失效时拒绝。','memory_fragment',{'id':{'type':'string','description':'记忆编号'},'cursor':{'type':'string','description':'分段起始字符，首次为 0'}}),
     Definition('state_query','只读查询本会话尚未过期的近期状态与有效期。','state_query',{}),
     Definition('reader_current_page','经授权读取提问时的文档页码、当前页最多 12000 字符的原文和前 100 个批注摘要。图片只给位置，不含画面。权限关闭返回 PERMISSION_DENIED。','reader',{}),
-    Definition("planner_query", "在已挂载的日历或日记界面查询。需要相应读取授权和用户确认，按日期查询。最多返回 20 项。", "planner_query", {
+    Definition("planner_context","查看本轮会话已挂载的日历／日记、读写开关与指定时区的当地日期。不读取用户正文。","planner_context",{
+        "zone":{"type":"string","description":"IANA 时区，如 Asia/Shanghai；不确定请询问，不要猜测。"}
+    }),
+    Definition("planner_query", "在已挂载会话按日期查询日历或日记，主窗口和场景浮窗均可用。读取和外发须获准，最多 20 项。", "planner_query", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
         "zone":{"type":"string","description":"如 Asia/Shanghai 的 IANA 时区"},
     }),
-    Definition("planner_change", "经用户确认创建、编辑、删除日程或仅 AI 署名的日记。需执行模式和场景写权限。更新删除需原 id、revision。", "planner_change", {
+    Definition("planner_change", "创建、编辑、删除日程或仅 AI 署名的日记。需场景写开关及询问执行或自由执行。自由执行下普通创建和修改不重复确认；删除例外。更新删除需原 id、revision，日程需 scope。", "planner_change", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
-    Definition("browser_action", "先 observe 阅读页面并定位普通控件，切页后重新观察。网页游戏中，用户打开「与 AI 一起使用」后，先用 scene_capture(browser,png,-1,-1,问题) 请图片模型读取画面与坐标，再用 canvas_click。一次截图一次点击，之后重新截图验证是否落子；不要猜控件。PAGE_LOADING 时等页面稳定；VISUAL_TARGET_STALE 时重新截图或告知真实限制。", "browser", {
+    Definition("browser_action", "先 observe 阅读页面并定位普通控件，切页后重新观察。Browser Use 开启时可用 scene_capture(browser,png,-1,-1,问题) 请图片模型读取画面和坐标，再用 canvas_click。一次截图一次点击，之后重新截图验证是否落子；不要猜控件。PAGE_LOADING 时等页面稳定；VISUAL_TARGET_STALE 时重新截图或告知实际限制。", "browser", {
         "action": {"type":"string", "enum":["observe", "click", "click_at", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
@@ -309,6 +312,16 @@ class ToolExecution:
                 if suspect_text(data['text']):
                     data['text']=''
                     data['warning']='当前文字层为空或含明显乱码；未确认页面内容。请使用 reader_pages 选该页 PNG，由图片模型视觉理解。'
+            elif definition.operation=='planner_context':
+                from datetime import datetime
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+                try:
+                    moment=datetime.now(ZoneInfo(args['zone']))
+                except (ValueError,ZoneInfoNotFoundError):
+                    raise Failure("INVALID_TIMEZONE","请输入 IANA 时区，例如 Asia/Shanghai。") from None
+                data={"day":moment.date().isoformat(),"zone":args["zone"],"scopes":{
+                    kind:{op:self.service.storage.pref(kind+"."+op)=="on" for op in ("read","write")}
+                    for kind in self.service.planner_scopes(context.conversation)}}
             elif definition.operation in ('planner_query','planner_change'):
                 data = await self.planner(context, definition.operation, args, trace)
             elif definition.operation == "browser":
@@ -531,25 +544,46 @@ class ToolExecution:
         kind = args['kind']
         writing = operation == 'planner_change'
         key = kind + ('.write' if writing else '.read')
-        def check():
-            if (context.epoch != self.service.epoch or context.scene != kind or kind not in ('calendar','diary')
-                    or writing and context.mode != 'execute' or self.service.storage.pref(key) != 'on'):
-                raise Failure('PERMISSION_DENIED','请在对应界面授权本次读取或写入。')
-        check()
         label = '日记' if kind == 'diary' else '日程'
+        def check():
+            if context.epoch!=self.service.epoch or not self.service.tool_run_active(context.run_id):
+                raise Failure("STALE_TARGET","用户或任务已切换。")
+            if kind not in self.service.planner_scopes(context.conversation):
+                raise Failure("CONTEXT_REQUIRED",f"当前会话未挂载{label}。请到对应右栏选择此会话。")
+            if not context.conversation or self.service.conversation({"id":context.conversation})["archived"]:
+                raise Failure("STALE_TARGET","当前会话已归档。")
+            if self.service.storage.pref(key)!='on':
+                raise Failure('PERMISSION_DENIED',f'当前{label}的'+('写入' if writing else '读取')+'开关未启用。')
+            if writing and context.mode not in ('execute','free'):
+                raise Failure('PERMISSION_DENIED','本轮选择了禁止执行；写入请选择询问执行或自由执行。')
+        check()
         if writing:
-            payload = json.loads(args['payload'])
+            try:
+                payload=json.loads(args["payload"])
+            except ValueError:
+                raise Failure("INVALID_ARGUMENT","payload 必须是有效的 JSON 对象。") from None
             if not isinstance(payload,dict) or len(args['payload']) > 15000:
                 raise Failure('INVALID_ARGUMENT','写入参数无效。')
             if payload.get('id') and kind == 'calendar' and not payload.get('scope'):
                 raise Failure('INVALID_ARGUMENT','更新日程时须指定范围。')
             action = '删除' if payload.get('delete') else '修改' if payload.get('id') else '新建'
-            await self.emit_approval(context,trace,action+label,{'query':json.dumps(payload,ensure_ascii=False,indent=2)})
+            if context.mode!='free' or payload.get('delete') is True:
+                await self.emit_approval(context,trace,action+label,{'query':json.dumps(payload,ensure_ascii=False,indent=2)})
             check()
-            if kind == 'diary':
-                return self.service.diary_change(payload,actor='ai')
-            return self.service.calendar_change(payload)
-        day = date.fromisoformat(args['day'])
+            try:
+                if kind=='diary':
+                    return self.service.diary_change(payload,actor='ai')
+                return self.service.calendar_change(payload)
+            except KeyError as error:
+                expected=("day","body","occurrence","start","end","zone","title")
+                field=error.args[0] if error.args[0] in expected else "必填字段"
+                raise Failure("INVALID_ARGUMENT",f"缺少字段 {field}，请核对工具参数。") from None
+            except (TypeError,ValueError):
+                raise Failure("INVALID_ARGUMENT","日程或日记的内容、时间或修改范围不符合定义。") from None
+        try:
+            day=date.fromisoformat(args['day'])
+        except ValueError:
+            raise Failure("INVALID_ARGUMENT","day 应为 YYYY-MM-DD。") from None
         await self.emit_approval(context,trace,'读取并发送'+label,{'query':str(day),'external':context.provider['base_url']})
         check()
         if kind == 'diary':

@@ -233,10 +233,10 @@ export function VideoPlayer({ shown, asset, setAsset, epoch, player, allowOpen, 
   </section>;
 }
 
-function boundPosition(x, y, width, height, area, snapEdges=true) {
+function boundPosition(x, y, width, height, area) {
   const maxX = Math.max(0, area.clientWidth - width);
   const maxY = Math.max(0, area.clientHeight - height);
-  const snap = (value, max) => snapEdges && value <= 15 ? 0 : snapEdges && max-value <= 15 ? max : Math.max(0,Math.min(max,value));
+  const snap = (value, max) => Math.max(0,Math.min(max,value));
   return [snap(x, maxX), snap(y, maxY)];
 }
 
@@ -288,7 +288,7 @@ export function VideoChat({ scene = '视频', name, rows, draft, update, submit,
       }} onPointerMove={e => {
         if (drag.current?.kind!=='move' || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
         const {dx,dy}=drag.current;
-        setPoint(boundPosition(e.clientX-dx,e.clientY-dy,panel.current.offsetWidth,panel.current.offsetHeight,panel.current.offsetParent,false));
+        setPoint(boundPosition(e.clientX-dx,e.clientY-dy,panel.current.offsetWidth,panel.current.offsetHeight,panel.current.offsetParent));
       }} onPointerUp={e => {
         if (drag.current?.kind==='move'){
           const {dx,dy}=drag.current;
@@ -296,7 +296,13 @@ export function VideoChat({ scene = '视频', name, rows, draft, update, submit,
         }
         drag.current=null;
       }} onPointerCancel={() => { drag.current = null; }}>
-      <strong className="ellipsis video-chat-grip" title="拖动对话窗口">{name}</strong>
+      <strong className="ellipsis video-chat-grip" title="拖动对话窗口（也可用方向键移动）" tabIndex={0} onKeyDown={e=>{
+        const movement={ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]}[e.key];
+        if (!movement) return;
+        e.preventDefault();
+        const node=panel.current;
+        setPoint(boundPosition(node.offsetLeft+movement[0],node.offsetTop+movement[1],node.offsetWidth,node.offsetHeight,node.offsetParent));
+      }}><span aria-hidden="true">⠿ </span>{name}</strong>
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={main} />
       <PermissionSelect value={mode} change={setMode} />
       <IconButton icon={Minus} label={`最小化${scene}对话`} onClick={() => { setSmall(true); setPoint(null); setEdit(false); }} />

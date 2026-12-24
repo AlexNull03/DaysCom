@@ -46,7 +46,7 @@ const methods = new Set([
   'proactive.list', 'proactive.tick', 'proactive.set', 'scene.update', 'scene.scan', 'advanced.save',
   'extensions.list','extensions.save',
   'memory.sources', 'memory.commit', 'memory.list', 'memory.edit',
-  'exchange.preview', 'planner.permission', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
+  'exchange.preview', 'planner.permission', 'planner.bind', 'calendar.query', 'calendar.change', 'calendar.due', 'calendar.dismiss', 'diary.query', 'diary.change',
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'profile.rename', 'profile.delete', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models', 'provider.delete',

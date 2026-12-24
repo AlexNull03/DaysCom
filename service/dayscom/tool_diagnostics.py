@@ -5,7 +5,7 @@ HINTS={
     "STALE_TARGET":"页面、资源或授权已变化；重新观察或选择目标后再试。",
     "PAGE_LOADING":"网页尚未加载完。稍等后重新观察。",
     "BROWSER_NOT_VISIBLE":"请显示 DaysCom 浏览器并关闭遮挡它的面板。",
-    "VISUAL_TARGET_STALE":"开启与 AI 一起使用，重新取得本轮截图，核对截图像素坐标再操作。",
+    "VISUAL_TARGET_STALE":"开启 Browser Use，重新取得本轮截图，核对截图像素坐标和实际画布是否已加载。",
     "RESOURCE_LIMIT":"所选素材超出目标接口限制。请缩小时间或页面区间，或改用当前帧。",
     "MEDIA_RANGE_MISMATCH":"裁剪未覆盖指定区间。请缩短范围并重试，不要当作已经看过。",
     "MEDIA_BUSY":"本机正在处理另一段素材，等它结束后再试。",

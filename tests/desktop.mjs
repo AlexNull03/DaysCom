@@ -26,7 +26,26 @@ await mkdir(evidence, { recursive: true });
 await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
 
 const recorded = [];
+const gameHTML=`<canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
+      <output aria-label="棋局">未落子</output><script>
+      const board=document.querySelector('canvas'),ctx=board.getContext('2d');
+      ctx.fillStyle='#e4bf83';ctx.fillRect(0,0,600,400);
+      for(let i=20;i<600;i+=40){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,400);ctx.stroke();}
+      for(let i=20;i<400;i+=40){ctx.beginPath();ctx.moveTo(0,i);ctx.lineTo(600,i);ctx.stroke();}
+      let n=0;
+      board.addEventListener('mousedown',e=>{if(e.isTrusted){n++;ctx.fillStyle='black';ctx.fillRect(290,190,20,20);document.querySelector('output').textContent='已落子 '+n;}});
+      </script>`;
+const iframeGame=createServer((_req,res)=>{
+  res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<title>外来源棋盘</title>'+gameHTML);
+});
+await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
+const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/frame-game') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<title>跨域棋盘宿主</title><iframe name="dayscom-test-board" src="${gameURL}" style="position:fixed;inset:4%;width:91%;height:91%;border:0"></iframe>`);
+    return;
+  }
   if (req.url === '/example') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(`<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent='已展开详情'">展开详情</button>
@@ -98,7 +117,22 @@ const mock = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
   };
   event({ role: 'assistant' });
-  if (prompt==='截图落子测试') {
+  if (prompt==='创建联调日程' || prompt==='创建联调日记') {
+    const kind=prompt.endsWith('日记')?'diary':'calendar';
+    const finish=payload.messages.findLast(m=>m.role==='tool');
+    if (!finish){
+      const today=new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      const data=kind==='diary'?{day:today,body:'AI 联调日记正文'}:
+        {start:today+'T11:00',end:today+'T12:00',title:'AI 联调日程',zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+      event({tool_calls:[{index:0,id:'planner-write',type:'function',function:{name:'planner_change',
+        arguments:JSON.stringify({kind,payload:JSON.stringify(data)})}}]});
+      event({},'tool_calls');end();return;
+    }
+    const reply=JSON.parse(finish.content);
+    event({content:reply.ok?'场景写入成功。':'场景写入失败 · '+reply.error?.code});
+    event({},'stop');end();return;
+  }
+  if (prompt==='截图落子测试' || prompt==='跨域截图落子测试') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const capture=calls[0],vision=capture?.data?.vision;
     if (!calls.length || (calls.length<3 && vision && (calls[1]?.ok ?? true))) {
@@ -108,7 +142,9 @@ const mock = createServer(async (req, res) => {
       event({tool_calls:[{index:0,id:'canvas-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
       event({},'tool_calls');end();return;
     }
-    event({content:calls[1]?.ok && calls[2]?.error?.code==='VISUAL_TARGET_STALE'?'画布点击成功，重复落点已阻止。':'画布测试失败 · '+JSON.stringify(calls.find(x=>!x.ok)?.error)});
+    event({content:calls[1]?.ok && calls[2]?.error?.code==='VISUAL_TARGET_STALE'?
+      (calls[1].data.frame==='cross_origin'?'跨域画布点击成功，重复落点已阻止。':'画布点击成功，重复落点已阻止。'):
+      '画布测试失败 · '+JSON.stringify(calls.find(x=>!x.ok)?.error)});
     event({},'stop');end();return;
   }
   if (prompt.includes('总结刚刚授权共享的场景')) {
@@ -442,6 +478,14 @@ try {
   await page.mouse.move(grip.x-62,grip.y+grip.height/2,{steps:7});
   await page.mouse.up();
   assert.ok((await page.locator('.video-chat').boundingBox()).x<initialChat.x-40);
+  const currentFloat=await page.locator('.video-chat').boundingBox();
+  const mainBounds=await page.locator('.main-pane').boundingBox();
+  const grip2=await draggable.boundingBox();
+  await page.mouse.move(grip2.x+15,grip2.y+grip2.height/2);
+  await page.mouse.down();
+  await page.mouse.move(grip2.x+mainBounds.x-currentFloat.x-36,grip2.y+grip2.height/2,{steps:8});
+  await page.mouse.up();
+  assert.ok((await page.locator('.video-chat').boundingBox()).x<mainBounds.x-8);
   await get('最小化视频对话').click();
   await get('展开视频回复').click();
   await page.screenshot({ path: path.join(evidence, 'video-playback.png') });
@@ -624,7 +668,6 @@ try {
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
   await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
-  await get('与 AI 一起操作画布').click();
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
   await show('提取并理解素材');
@@ -638,6 +681,28 @@ try {
   await canvasReply.waitFor();
   assert.equal(await canvasReply.innerText(),'画布点击成功，重复落点已阻止。');
   await web.getByText('已落子 1',{exact:true}).waitFor();
+  const addressInput=page.getByRole('textbox',{name:'网址或搜索词'});
+  await addressInput.fill(new URL('/frame-game',base).href);
+  await addressInput.press('Enter');
+  await show('跨域棋盘宿主');
+  await web.frameLocator('iframe').getByText('未落子',{exact:true}).waitFor();
+  assert.equal(await web.locator('iframe').evaluate(node=>node.contentDocument===null),true);
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('跨域截图落子测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await show('提取并理解素材');
+  await get('允许本次').click();
+  for (let i=0;i<50;i++) {
+    const candidate=app.windows().find(item=>!item.isClosed() && item.url().endsWith('?floating=1'));
+    if(candidate){popup=candidate;break;}
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  const crossReply=popup.getByText(/跨域画布点击成功，重复落点已阻止。|画布测试失败/).last();
+  await crossReply.waitFor();
+  assert.equal(await crossReply.innerText(),'跨域画布点击成功，重复落点已阻止。');
+  await web.frameLocator('iframe').getByText('已落子 1',{exact:true}).waitFor();
+  await addressInput.fill(new URL('/example',base).href);
+  await addressInput.press('Enter');
+  await show('本机试验页面');
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器截图素材');
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await show('提取本地素材');
@@ -661,7 +726,7 @@ try {
   assert.equal(await page.locator('.web-tab').count(),2);
   assert.equal(await page.getByLabel('Browser Use · 操作网页').isChecked(),true);
   const confirmations=await app.evaluate(()=>global.approvalTitles);
-  assert.ok(confirmations.includes('启用 Browser Use'));
+  assert.ok(!confirmations.includes('启用 Browser Use'));
   assert.ok(!confirmations.some(t=>t?.includes('请求通过地址栏')));
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
@@ -695,6 +760,17 @@ try {
   await get('标记完成').click();
   await get('恢复待办').waitFor();
   await get('月').click();
+  await page.getByLabel('AI 写入日程').click();
+  await page.getByLabel('AI 写入日程').and(page.locator(':checked')).waitFor();
+  await get('打开日程对话').click();
+  await page.getByRole('dialog',{name:'选择日程会话'}).getByRole('button',{name:'界面和工具联调'}).click();
+  await page.getByLabel('执行权限').selectOption('free');
+  await page.getByRole('textbox',{name:'日程对话消息'}).fill('创建联调日程');
+  await get('发送日程消息').click();
+  await show('场景写入成功。');
+  assert.equal(await page.getByRole('dialog',{name:'确认工具操作'}).count(),0);
+  await get('关闭日程对话').click();
+  await page.locator('.date-group .event-title').filter({hasText:'AI 联调日程'}).waitFor();
   await page.screenshot({path:path.join(evidence,'calendar.png')});
   await get('日记').click();
   await get('写日记').click();
@@ -709,8 +785,18 @@ try {
   await get('编辑历史').click();
   await get('恢复为新版本').click();
   await show('城市散步');
+  await page.getByLabel('AI 写入日记').click();
+  await page.getByLabel('AI 写入日记').and(page.locator(':checked')).waitFor();
+  await get('打开日记对话').click();
+  await page.getByRole('dialog',{name:'选择日记会话'}).getByRole('button',{name:'界面和工具联调'}).click();
+  await get('回到主聊天').click();
+  await typeSend('创建联调日记');
+  await show('场景写入成功。');
+  await get('日记').click();
+  await show('AI 联调日记正文');
   await page.screenshot({path:path.join(evidence,'diary.png')});
   await get('聊天').click();
+  await input.fill('保留的草稿');
   await get('AI 主动聊天',false).click();
   await get('启用计划').click();
   await get('AI 主动聊天 已开启').click();
@@ -815,6 +901,8 @@ try {
   } else if (app) await app.close();
   mock.closeAllConnections();
   await new Promise(resolve => mock.close(resolve));
+  iframeGame.closeAllConnections();
+  await new Promise(resolve => iframeGame.close(resolve));
   await execute(python, [path.join(root, 'tests', 'seed_desktop.py'), 'cleanup', home], { env }).catch(() => {});
   await rm(home, { recursive: true, force: true, maxRetries:8, retryDelay:150 }).catch(e=>{if(!failed)throw e;});
 }

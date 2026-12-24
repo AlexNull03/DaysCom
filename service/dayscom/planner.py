@@ -99,6 +99,22 @@ def instances(body, first, last, zone):
 
 
 class Planner:
+    def planner_bind(self, params):
+        kind=params.get('kind')
+        if kind not in ('calendar','diary'):
+            raise ValueError()
+        if params.get('id') is None:
+            self.planner_bindings.pop(kind,None)
+            return True
+        row=self.conversation(params)
+        if row["archived"] or row["id"] in self.deleting:
+            raise Failure("CONTEXT_REQUIRED","请先选择未归档的会话。")
+        self.planner_bindings[kind]=row["id"]
+        return True
+
+    def planner_scopes(self,cid):
+        return [kind for kind,owner in self.planner_bindings.items() if cid==owner]
+
     def planner_permission(self, params):
         key = params['key']
         if key not in ('calendar.read','calendar.write','diary.read','diary.write','reader.read','video.read'):
@@ -126,16 +142,24 @@ class Planner:
 
     def calendar_change(self, params):
         removing = params.get('delete') is True
-        body = None if removing else event_data(params)
         key = params.get('id')
         scope = params.get('scope', 'series')
         if scope not in ('series','one','future') or removing and not key:
             raise ValueError()
         with self.storage.db as db:
+            body=None
             if key:
                 previous = self.storage.one('SELECT * FROM events WHERE id=?',key)
                 check_revision(previous,params)
                 old = json.loads(previous['body'])
+                if not removing:
+                    defaults=old
+                    if old["repeat"] and scope!="series" and "occurrence" in params:
+                        when=datetime.fromisoformat(params["occurrence"])
+                        span=datetime.fromisoformat(old["end"])-datetime.fromisoformat(old["start"])
+                        defaults={**old,"start":when.isoformat(timespec="minutes"),
+                                  "end":(when+span).isoformat(timespec="minutes")}
+                    body=event_data({**defaults,**params})
                 db.execute('DELETE FROM reminder WHERE slot LIKE ? AND dismissed=0',(key+'/%',))
                 if not old['repeat']:
                     scope = 'series'
@@ -157,6 +181,8 @@ class Planner:
                 else:
                     db.execute('UPDATE events SET revision=revision+1,body=? WHERE id=?',(json.dumps(body),key))
             if not removing and not key:
+                if body is None:
+                    body=event_data(params)
                 key=identifier()
                 db.execute('INSERT INTO events VALUES(?,?,1)',(key,json.dumps(body)))
         self.emit('planner.changed', kind='calendar')
