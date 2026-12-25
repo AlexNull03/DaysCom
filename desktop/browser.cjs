@@ -40,6 +40,7 @@ class Browser {
     this.bounds = null;
     this.binding = null;
     this.interaction = 0;
+    this.revision = 0;
     this.changes = [];
     this.db = new DatabaseSync(path.join(dataDir, profile, 'browser.db'));
     this.db.exec(`CREATE TABLE IF NOT EXISTS links(id INTEGER PRIMARY KEY,kind TEXT,url TEXT,title TEXT,created INTEGER);
@@ -72,11 +73,15 @@ class Browser {
   }
 
   publish() {
-    if (!this.disposed) this.notify(this.snapshot());
+    if (!this.disposed) {
+      this.revision++;
+      this.notify(this.snapshot());
+    }
+    this.control.session.changed();
   }
 
   snapshot() {
-    return { current: this.id, control: this.control.state, read: this.control.read, pageReadable:Boolean(this.control.grant()?.read),
+    return { revision:this.revision, current: this.id, control: this.control.state, read: this.control.read, pageReadable:Boolean(this.control.grant()?.read),
       aiActive: Boolean(this.control.runId), lastRead:this.control.lastRead, settings: this.settings,
       tabs: [...this.tabs.values()].map(({ id, view, error, url }) => {
         const wc = view.webContents;
@@ -94,7 +99,7 @@ class Browser {
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, nodeIntegration: false,
       contextIsolation: true, webSecurity: true, webviewTag: false, navigateOnDragDrop: false, devTools: false } });
     const wc = view.webContents;
-    const tab = { id, view, url: '', error: null };
+    const tab = { id, view, url: '', error: null, ready:false };
     this.tabs.set(id, tab);
     const active = () => !this.disposed && this.tabs.has(id);
     wc.setWindowOpenHandler(({ url: next }) => {
@@ -105,10 +110,18 @@ class Browser {
     wc.on('will-navigate', guard);
     wc.on('will-redirect', guard);
     wc.on('did-start-navigation', (_event, _url, inPlace, main) => {
-      if (active() && this.id===id && main && !inPlace) this.resetGrant();
+      if (!active() || !main || inPlace) return;
+      tab.ready=false;
+      if (this.id===id) this.resetGrant();
     });
     wc.on('did-start-loading', () => { if (active()) this.publish(); });
+    wc.on('dom-ready', () => {
+      if (!active()) return;
+      tab.ready=true;
+      this.publish();
+    });
     wc.on('did-stop-loading', () => { if (active()) this.publish(); });
+    wc.on('before-mouse-event',(_,event)=>this.control.session.input(wc,event));
     wc.on('did-fail-load', (_, code, _reason, _url, main) => {
       if (!active() || !main || code === -3) return;
       tab.error = `无法载入网页（${code}），请检查网址或网络后刷新。`;
@@ -116,7 +129,7 @@ class Browser {
     });
     wc.on('render-process-gone', () => {
       if (!active()) return;
-      tab.error = '网页进程已退出，点击刷新重试。'; this.layout(); this.publish();
+      tab.error = '网页进程已退出，点击刷新重试。'; tab.ready=false; this.layout(); this.publish();
     });
     const visited = url => {
       if (!active() || !safeURL(url)) return;
@@ -154,7 +167,7 @@ class Browser {
   navigate(tab, url, fromAgent = false) {
     if (!safeURL(url)) throw new Error('网址格式无效。');
     if (this.id===tab.id) this.resetGrant();
-    tab.url = url; tab.error = null;
+    tab.url = url; tab.error = null; tab.ready=false;
     tab.view.webContents.loadURL(url).catch(() => {});
     this.layout();
   }
@@ -250,7 +263,7 @@ class Browser {
     if (method === 'bounds') {
       const b = args.bounds;
       if (b && !['x','y','width','height'].every(key => Number.isFinite(b[key]))) throw new Error('页面大小无效。');
-      this.bounds = b; this.layout(); return null;
+      this.bounds = b; this.layout(); this.control.session.changed(); return null;
     }
     if (method === 'list') {
       const kind = args.kind === 'history' ? 'history' : 'bookmark';

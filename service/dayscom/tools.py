@@ -66,6 +66,15 @@ DEFINITIONS = (
         "kind":{"type":"string","enum":["calendar","diary"]},
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
+    Definition("image_mask","在本机用不透明黑色矩形遮盖本会话已保存的 PNG 像素，生成独立副本。已上传的原图无法撤回。不调用模型。", "image_mask",{
+        "image_id":{"type":"string","description":"scene_capture 返回的 image_id。同一会话的 PNG。"},
+        "rectangles":{"type":"string","description":"JSON 数组，每项为原图像素 [x,y,宽,高]，最多 24 项。原点在左上角。"},
+    }),
+    Definition("scene_wait","等待当前场景的明确变化。只在用户邀请接力或要求等候时使用。不采图、不轮询模型。返回 ready 或 timeout，不代表已看见变化内容。网页点击后可等用户操作，再重新取证。", "scene_wait",{
+        "kind":{"type":"string","enum":["browser_input","reader_page","video_position"]},
+        "value":{"type":"integer","description":"视频填写要到达的毫秒数，浏览器和阅读填 0。"},
+        "seconds":{"type":"integer","description":"1 到 45 秒，单轮最多三次。"},
+    }),
     Definition("browser_action", "先 observe，value 留空看所有可见入口，或填控件关键词筛选。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
         "action": {"type":"string", "enum":["observe", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
@@ -82,7 +91,7 @@ DEFINITIONS = (
     Definition("document_analyze", "将挂载文档的 PDF 交给已配置的原生文件模型。最多 16 MiB。原文含图表时优先标明页码。", "document_analyze", {
         "question": {"type": "string", "description": "需要分析的问题"},
     }),
-    Definition("scene_capture","从当前获准挂载的场景提取素材。question 为空只留本地证据，模型未看图；不为空给专项模型。video/png 的 -1/-1 取提问时帧。browser/png 的 -1/-1 截可见画面；Browser Use 开启且分析成功后，可用 vision.id 和原图像素坐标点击可见链接、按钮或画布。", "scene_capture",{
+    Definition("scene_capture","从当前获准挂载的场景提取素材。question 为空只留本地证据，模型未看图；不为空给专项模型。video/png 的 -1/-1 取提问时帧。browser/png 的 -1/-1 截可见画面；Browser Use 开启且分析成功后，收到成功分析后才可用 vision.id 和原图像素坐标点击可见链接、按钮或画布。", "scene_capture",{
         "source":{"type":"string","enum":["video","reader","browser"]},
         "format":{"type":"string","enum":["video","png","pdf"]},
         "start":{"type":"integer","description":"视频毫秒或 PDF 起始页（从 1 起）；整份或网页填 -1"},
@@ -283,6 +292,7 @@ class ToolExecution:
     def __init__(self, service):
         self.service = service
         self.pending = {}
+        self.browser_image_calls = {}
         self.lock = asyncio.Lock()
 
     async def authorize(self, context, trace, title, details, *, changes=False):
@@ -384,7 +394,10 @@ class ToolExecution:
                     raise Failure('CONTEXT_REQUIRED', '请先把打开的文档挂载到当前会话。')
                 data = {k:snapshot[k] for k in ('page','text','name','annotations')}
                 data['source']='windows_ocr' if snapshot.get('source')=='windows_ocr' else 'pdf_text_layer'
-                if suspect_text(data['text']):
+                if snapshot.get("after_wait"):
+                    data["source"]="page_event"
+                    data["warning"]="已检测到翻页，正文尚未重新提取。请用 reader_pages 读取当前页。"
+                elif suspect_text(data['text']):
                     data['text']=''
                     data['warning']='当前文字层为空或含明显乱码；未确认页面内容。请使用 reader_pages 选该页 PNG，由图片模型视觉理解。'
             elif definition.operation=='planner_context':
@@ -408,6 +421,10 @@ class ToolExecution:
                 data = {key: video[key] for key in ("name", "time_ms", "duration_ms", "captured_at")}
             elif definition.operation in ("video_analyze", "document_analyze"):
                 data = await self.analyze_media(context, definition.operation, args, trace)
+            elif definition.operation == "scene_wait":
+                data = await self.scene_wait(context,args,trace)
+            elif definition.operation == "image_mask":
+                data = await self.image_mask(context,args,trace)
             elif definition.operation == "scene_capture":
                 data = await self.scene_capture(context,args,trace)
             elif definition.operation == "reader_pages":
@@ -499,6 +516,69 @@ class ToolExecution:
                 if kind!="browser" or page and all(event["data"].get(k)==page.get(k) for k in ("tab_id","sequence")):
                     event["last_capture"]={"range":label,"stamp":now()}
 
+    async def image_mask(self,context,args,trace):
+        if not context.conversation or not re.fullmatch(r"[0-9a-f]{32}\.png",args["image_id"]):
+            raise Failure("INVALID_ARGUMENT","请提供本会话中已保存图片的编号。")
+        if len(args["rectangles"])>2400:
+            raise Failure("INVALID_ARGUMENT","遮盖坐标过多。")
+        try:
+            boxes=json.loads(args["rectangles"])
+            if (type(boxes) is not list or not 1<=len(boxes)<=24 or
+                    not all(type(box) is list and len(box)==4 and all(type(x) is int and 0<=x<=20000 for x in box)
+                            and box[2]>0 and box[3]>0 for box in boxes)):
+                raise ValueError
+        except (TypeError,ValueError):
+            raise Failure("INVALID_ARGUMENT","提供 1 至 24 个原图像素矩形 [x,y,宽,高]。") from None
+        await self.authorize(context,trace,"生成遮盖图片副本",{"query":f"在本机遮盖 {len(boxes)} 处。原图保留。"},changes=True)
+        pending=asyncio.get_running_loop().create_future()
+        self.service.media_requests[trace]=pending
+        try:
+            self.service.emit("media.request",trace=trace,source="image_mask",id=args["image_id"],boxes=boxes,
+                              retain=True,conversation=context.conversation,run_id=context.run_id)
+            artifact=await self.prepared(pending)
+            if not artifact.get("evidence"):
+                raise Failure("MEDIA_UNAVAILABLE","未能保存遮盖副本，请检查素材上限。")
+            self.mark_evidence(context,artifact,"已遮盖 · 本机图片")
+            return {"image_id":artifact["evidence"],"preview":True,"width":artifact["width"],"height":artifact["height"]}
+        finally:
+            self.service.media_requests.pop(trace,None)
+            self.service.emit("media.release",trace=trace)
+
+    async def scene_wait(self,context,args,trace):
+        kind,seconds,value=args["kind"],args["seconds"],args["value"]
+        if not 1<=seconds<=45 or value<0 or (kind!="video_position" and value):
+            raise Failure("INVALID_ARGUMENT","等待时长须为 1 至 45 秒，视频位置用非负毫秒。")
+        job=self.service.scene_waits.reserve(context.run_id, seconds)
+        try:
+            if kind=="browser_input":
+                if not context.web or not context.web.get("read"):
+                    raise Failure("CONTEXT_REQUIRED","请挂载并共享当前网页。")
+                def activity(active):
+                    self.service.emit("scene.wait_activity",conversation_id=context.conversation,
+                                      run_id=context.run_id,kind="browser",active=active)
+                activity(True)
+                try:
+                    return await self.browser_rpc(context,trace,{"wait_seconds":seconds})
+                finally:
+                    activity(False)
+            source="reader" if kind=="reader_page" else "video"
+            scopes=self.service.reading_contexts if source=="reader" else self.service.video_contexts
+            snapshot=scopes.get(context.run_id)
+            if not snapshot or (source=="reader" and self.service.storage.pref("reader.read")!="on"):
+                raise Failure("CONTEXT_REQUIRED","请先共享对应的阅读或视频实例。")
+            if source=="video" and value>snapshot["duration_ms"]:
+                raise Failure("INVALID_ARGUMENT","待等位置超出视频时长。")
+            answer=await self.service.scene_waits.wait_for(
+                context,job,source,snapshot,value,lambda: scopes.get(context.run_id) is snapshot)
+            if answer["status"]=="ready":
+                if source=="video":
+                    snapshot.update(time_ms=answer["time_ms"],captured_at=now())
+                else:
+                    snapshot.update(page=answer["page"],text="",annotations=[],after_wait=True)
+            return answer
+        finally:
+            self.service.scene_waits.release(context.run_id,job)
+
     async def scene_capture(self, context, args, trace):
         source,fmt,start,end=(args[k] for k in ("source","format","start","end"))
         whole=start==end==-1
@@ -540,6 +620,10 @@ class ToolExecution:
         details={"query":label+"\n将保存到当前会话的本地素材。"}
         if target:
             details["external"]=target[1]["base_url"]
+            if fmt=="png":
+                details["query"]+="\n会向该模型发送原图。"
+        if source=="browser" and target and fmt=="png" and self.browser_image_calls.get(context.run_id,0)>=4:
+            raise Failure("RESOURCE_LIMIT","本轮已达到网页图片分析上限，请从最新局面继续。")
         await self.authorize(context,trace,"提取并理解素材" if target else "提取本地素材",details)
         def check():
             if not self.service.tool_run_active(context.run_id) or context.epoch!=self.service.epoch or (
@@ -573,19 +657,23 @@ class ToolExecution:
                 output["page"]=page
             if artifact.get("preview_warning"):
                 output["warning"]=artifact["preview_warning"]
+            if fmt=="png" and artifact.get("evidence"):
+                output["image_id"]=artifact["evidence"]
             if target:
                 model,provider=target
                 visual=artifact.get("vision")
                 request=question+"\n范围："+label
                 if visual:
                     request+=f"\n原图 {visual['width']}×{visual['height']} 像素。从左上角起区分详情页入口、菜单和真实棋盘，报告指定目标中心的 x,y；不确定就说明，不猜坐标。"
+                if page and fmt=="png":
+                    self.browser_image_calls[context.run_id]=self.browser_image_calls.get(context.run_id,0)+1
                 output.update(await self.service.extensions_media({"kind":kind,"model":model["id"],
                     "endpoint":provider["base_url"],"path":artifact["path"],"question":request[:3500]}))
-                if visual:
-                    output["vision"]=visual
                 check()
                 if page:
-                    await self.browser_checkpoint(context,expected=page)
+                    await self.browser_checkpoint(context,expected=page,accept_image=visual["id"] if visual else None)
+                if visual:
+                    output["vision"]=visual
             return output
         finally:
             self.service.media_requests.pop(trace,None)
@@ -690,8 +778,9 @@ class ToolExecution:
             }, changes=True)
         return await self.browser_rpc(context,trace,{"args":args})
 
-    async def browser_checkpoint(self, context, expected=None):
-        return await self.browser_rpc(context,identifier(),{"check_only":True,"expected":expected})
+    async def browser_checkpoint(self, context, expected=None, accept_image=None):
+        return await self.browser_rpc(context,identifier(),{
+            "check_only":True,"expected":expected,"accept_image":accept_image})
 
     async def browser_rpc(self, context, trace, payload):
         future = asyncio.get_running_loop().create_future()
@@ -701,7 +790,7 @@ class ToolExecution:
             response = await asyncio.wait_for(future, 120)
             if not response.get("data"):
                 code=response.get("code")
-                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE"):
+                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","USER_TURN_REQUIRED","CANCELLED"):
                     code="STALE_TARGET"
                 raise Failure(code,response.get("reason") or "网页、权限或目标发生变化。",
                               retryable=code in ("PAGE_LOADING","STALE_TARGET","VISUAL_TARGET_STALE"),stage="browser")
@@ -710,6 +799,7 @@ class ToolExecution:
             raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None
         finally:
             self.service.browser_requests.pop(trace, None)
+            self.service.emit("browser.cancel",trace=trace)
 
     async def search(self, context, args, trace):
         query = args.get("query", "").strip()

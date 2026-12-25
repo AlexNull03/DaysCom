@@ -192,3 +192,36 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["data"]["requests"],0)
         self.assertEqual(ctx.timeline.blocks[-1]["role"],"状态管家")
         self.assertGreaterEqual(ctx.timeline.blocks[-1]["elapsed_ms"],0)
+
+    async def test_scene_waits_are_one_shot_and_tied_to_asset(self):
+        timeline=Timeline()
+        context=ToolContext(self.app,"wait","free",False,{},None,"fixture",self.app.epoch,
+                            conversation=self.cid,timeline=timeline)
+        self.app.runs["wait"]=(asyncio.current_task(),self.cid)
+        app=self.app
+        def report(kind, **event):
+            app.scene_update({"id":self.cid,"kind":kind,"event":event})
+        app.storage.pref("reader.read","on")
+        app.reading_contexts["wait"]={"id":"book","page":1}
+        report("reader",id="book",page=1,pages=5)
+        waiting=asyncio.create_task(app.tools.scene_wait(context,{"kind":"reader_page","seconds":5,"value":0},"reader"))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        report("reader",id="book",page=2,pages=5)
+        self.assertEqual(await waiting,{"status":"ready","event":"reader_page","page":2})
+        app.video_contexts["wait"]={"id":"movie","duration_ms":20000}
+        report("video",id="movie",time_ms=0,duration_ms=20000)
+        waiting=asyncio.create_task(app.tools.scene_wait(context,{"kind":"video_position","seconds":5,"value":2000},"video"))
+        await asyncio.sleep(0)
+        report("video",id="movie",time_ms=2100,duration_ms=20000)
+        self.assertEqual((await waiting)["time_ms"],2100)
+        report("reader",id="book",page=2,pages=5)
+        waiting=asyncio.create_task(app.tools.scene_wait(context,{"kind":"reader_page","seconds":5,"value":0},"stale"))
+        await asyncio.sleep(0)
+        report("reader",id="another",page=2,pages=5)
+        with self.assertRaises(Failure) as error:
+            await waiting
+        self.assertEqual(error.exception.code,"STALE_TARGET")
+        self.assertEqual(app.scene_waits.pending,{})
+        with self.assertRaises(Failure):
+            await app.tools.scene_wait(context,{"kind":"reader_page","seconds":5,"value":0},"limit")

@@ -620,3 +620,7 @@ button[aria-pressed=true].icon-button { color:#aec7ff; background:#82a1ff25; }
 .video-chat-grip {user-select:none;min-width:24px;cursor:grab;}
 .workbench-float-layer {position:absolute;inset:0;z-index:27;pointer-events:none;}
 .workbench-float-layer > .video-chat {pointer-events:auto;max-width:calc(100% - 8px);}
+
+.evidence-image { margin: 8px 0 0; max-width: 100%; }
+.evidence-image img { display:block; max-width:100%; max-height:420px; object-fit:contain; }
+.evidence-image figcaption { color:var(--muted); font-size:.82rem; margin-top:4px; }

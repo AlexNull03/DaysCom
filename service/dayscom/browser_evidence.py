@@ -85,6 +85,8 @@ class BrowserEvidence:
             return "本轮没有取得可打开的截图。"
         if self.intent == "observe" and not self.observed:
             return "本轮没有读取到当前网页。"
+        if self.intent == "navigate" and self.mode=="ask" and not self.navigated:
+            return "当前是禁止执行模式，未发出导航。可切换到询问执行或自由执行。"
         if self.intent == "navigate" and not (self.navigated or self.dispatched or self.observed):
             return "本轮没有核实目标网页是否已打开。"
         if not (self.dispatched or self.navigated) and (self.wants_click or COMPLETION.search(text)):

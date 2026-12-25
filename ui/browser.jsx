@@ -14,18 +14,22 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
   const [prefs, setPrefs] = useState({});
   const [clear, setClear] = useState({});
   const [notice, setNotice] = useState('');
-  const site = useRef(null), address = useRef(null);
+  const site = useRef(null), address = useRef(null), addressEdited=useRef(false);
   const tab = state.tabs.find(t => t.id === state.current);
   const hidden = !shown || overlay || !!panel;
   async function call(method, args = {}) {
     const result = await window.desktop.browser(method, args, epoch);
     return unwrap(result);
   }
+  function accept(data) {
+    if (data) setState(previous=>(data.revision ?? 0)>=(previous.revision ?? 0) ? data : previous);
+  }
   async function action(method, args) {
     setProblem(''); setNotice('');
+    if (['go','new','select','restore'].includes(method)) addressEdited.current=false;
     try {
       const data = await call(method, args);
-      if (data) setState(data);
+      accept(data);
       if (['go','new','select','restore'].includes(method)) setPanel('');
       if (method === 'new') requestAnimationFrame(() => address.current?.focus());
       if (method === 'settings') setNotice('浏览器设置已保存。');
@@ -46,7 +50,7 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
     window.addEventListener('dayscom-refresh', refresh);
     const handle = e => {
       if (e.epoch !== epoch && e.event !== 'browser.shortcut') return;
-      if (e.event === 'browser') setState(e.data);
+      if (e.event === 'browser') accept(e.data);
       if (e.event === 'browser.shortcut' && shown && !overlay) {
         if (e.key === 'l') address.current?.select();
         if (e.key === 'k') openSearch();
@@ -57,7 +61,7 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
     const stop = window.desktop.subscribe(handle);
     return () => { stop(); window.removeEventListener('dayscom-refresh', refresh); };
   }, [epoch, tab?.id, shown, overlay]);
-  useEffect(() => { setInput(tab?.url || ''); }, [tab?.id, tab?.url]);
+  useLayoutEffect(() => { if (!addressEdited.current) setInput(tab?.url || ''); }, [tab?.id, tab?.url]);
   useEffect(() => {
     if (!['history','bookmark'].includes(panel)) return;
     let stale = false;
@@ -90,8 +94,8 @@ export default function BrowserPane({ epoch, shown, overlay, openSearch, onChang
       <IconButton label="网页后退" icon={ArrowLeft} disabled={!tab?.back} onClick={() => action('back')} />
       <IconButton label="网页前进" icon={ArrowRight} disabled={!tab?.forward} onClick={() => action('forward')} />
       <IconButton label={tab?.loading ? '停止加载' : '刷新网页'} icon={tab?.loading ? X : RefreshCw} disabled={!tab?.url} onClick={() => action(tab.loading ? 'stop':'refresh')} />
-      <form onSubmit={e => { e.preventDefault(); action('go',{text:input}); }}>
-        <input ref={address} aria-label="网址或搜索词" placeholder="搜索或输入网址" value={input} onChange={e => setInput(e.target.value)} onFocus={e => e.target.select()} />
+      <form onSubmit={e => { e.preventDefault(); action('go',{text:address.current?.value || input}); }}>
+        <input ref={address} aria-label="网址或搜索词" placeholder="搜索或输入网址" value={input} onChange={e => {addressEdited.current=true;setInput(e.target.value);}} onFocus={e => e.target.select()} />
         <button className="icon-button" aria-label="访问网页"><Search size={16}/></button>
       </form>
       <IconButton label="加入书签" icon={Star} disabled={!tab?.url} onClick={() => action('star')} />

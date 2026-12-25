@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, nativeImage } = require('electron');
 const { existsSync } = require('node:fs');
 const { stat, mkdtemp, rm, writeFile, copyFile, mkdir, realpath } = require('node:fs/promises');
 const { constants } = require('node:fs');
@@ -24,6 +24,7 @@ let profileId = null;
 let videoShared = false;
 let library;
 let removingProfile = false;
+const browserOperations=new Map();
 let reader;
 let browser;
 let floatingChat;
@@ -89,6 +90,10 @@ function notify(value) {
     return;
   }
   if (value.event === 'chat.finished' && browser && value.epoch === profileEpoch) browser.control.finish(value.run_id);
+  if (value.event === 'browser.cancel') {
+    browserOperations.get(value.trace)?.abort();
+    return;
+  }
   if (value.event === 'browser.action') {
     const owner = bridge;
     const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
@@ -96,14 +101,19 @@ function notify(value) {
     if (value.check_only) {
       try {
         const grant=browser.control.validate(value.grant,value.expected);
+        if (value.accept_image) browser.control.acceptImage(value.run_id,value.accept_image,value.grant,value.expected);
         reply({data:{grant,page:browser.control.publicPage()}});
       } catch (error) {
         reply({failed:true,code:error.code,reason:error.message});
       }
       return;
     }
-    browser.control.run(value).then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
-      reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' }));
+    const controller=new AbortController();
+    browserOperations.set(value.trace,controller);
+    const operation=value.wait_seconds ? browser.control.waitForInput(value.grant,value.run_id,value.wait_seconds,controller.signal)
+      : browser.control.run({...value,signal:controller.signal});
+    operation.then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
+      reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' })).finally(()=>browserOperations.delete(value.trace));
     return;
   }
   if (window && !window.isDestroyed()) window.webContents.send('dayscom:event', value);
@@ -111,13 +121,34 @@ function notify(value) {
 
 const profileRoot = () => path.join(app.getPath('userData'),'profiles-v1');
 
-async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id, visual, max_bytes }) {
+async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id, visual, max_bytes, conversation, boxes }) {
   if (epoch !== profileEpoch) throw new Error('Profile changed');
+  if (source==='image_mask') {
+    const profile=profileId;
+    const file=await evidence.lookup(profileRoot(),profile,conversation,id);
+    if (!file.endsWith('.png')) throw new Error('只能遮盖本会话已保存的 PNG。');
+    const {bytes,width,height}=await evidence.readPng(file);
+    const image=nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) throw new Error('图片无法解码。');
+    const masked=evidence.maskBitmap(image.toBitmap({scaleFactor:1}),width,height,boxes);
+    const output=nativeImage.createFromBitmap(masked,{width,height,scaleFactor:1}).toPNG();
+    const folder=await mkdtemp(path.join(tmpdir(),'dayscom-mask-'));
+    try {
+      const target=path.join(folder,'masked.png');
+      await writeFile(target,output,{flag:'wx'});
+      if (!activeMedia.has(trace) || epoch!==profileEpoch || profile!==profileId) throw new Error('素材任务已经结束。');
+      mediaFiles.set(trace,folder);
+      return {path:target,width,height};
+    } catch (error) {
+      await rm(folder,{recursive:true,force:true}).catch(()=>{});
+      throw error;
+    }
+  }
   if (source === 'browser') {
     if (!['pdf','png'].includes(format) || !browser || !grant) throw new Error('浏览器未授权。');
     const owner=browser;
     const target=owner.control.captureGrant(grant,run_id);
-    const sample=await owner.control.capture(target,format,visual?run_id:null);
+    const sample=await owner.control.capture(target,format,visual?run_id:null,{provisional:true});
     const folder=await mkdtemp(path.join(tmpdir(),'dayscom-agent-web-'));
     try {
       const file=path.join(folder,'page.'+format);
@@ -231,6 +262,11 @@ async function openEvidence(conversation, key) {
     const profile=profileId;
     const file=await evidence.lookup(profileRoot(),profile,conversation,key);
     if (profile!==profileId) throw new Error();
+    if (file.endsWith('.png')) {
+      const {bytes,width,height}=await evidence.readPng(file);
+      if (profile!==profileId) throw new Error();
+      return {ok:true,image:'data:image/png;base64,'+bytes.toString('base64'),width,height};
+    }
     const error=await shell.openPath(file);
     return {ok:!error, message:error?'无法打开本地素材，请检查系统默认应用。':''};
   } catch {

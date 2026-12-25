@@ -87,6 +87,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [approvals, setApprovals] = useState([]);
+  const [sceneWait,setSceneWait]=useState(null);
   const [audit, setAudit] = useState([]);
   const [memoryId,setMemoryId] = useState(null);
   const [exportId,setExportId] = useState(null);
@@ -269,7 +270,9 @@ export default function App() {
         refresh().catch(display);
         if (value.conversation_id === R.current) reloadChat(R.current).catch(display);
       }
-      if (value.event === 'approval') {
+      if (value.event==='scene.wait_activity') {
+        setSceneWait(previous=>value.active ? value : previous?.run_id===value.run_id ? null : previous);
+      } else if (value.event === 'approval') {
         setApprovals(previous => [...previous, value]);
       } else if (value.event === 'approval.closed') {
         setApprovals(previous => previous.filter(item => item.approval_id !== value.approval_id));
@@ -405,8 +408,9 @@ export default function App() {
         blocks: row.body.length > 10000 ? null : row.blocks })),
         page: floatingTab ? {title:floatingTab.title, loading:floatingTab.loading,lastRead:web.lastRead} : null,
         draft, online, mode, running: Boolean(activeRun), busy: Boolean(activeRun || sending),
+        waiting: sceneWait?.kind==='browser' && sceneWait.conversation_id===current,
     }).catch(display);
-  }, [showFloating, state.epoch, current, conversation?.title, rows, draft, online, mode, activeRun, sending, floatingTab?.id, floatingTab?.title, floatingTab?.loading, web?.lastRead]);
+  }, [showFloating, state.epoch, current, conversation?.title, rows, draft, online, mode, activeRun, sending, floatingTab?.id, floatingTab?.title, floatingTab?.loading, web?.lastRead, sceneWait]);
   useEffect(() => {
     if (!showFloating) window.desktop.floatingChat(null).catch(() => {});
   }, [showFloating]);
@@ -631,16 +635,17 @@ export default function App() {
       const p = player.current;
       if (!p || !Number.isFinite(p.currentTime)) return;
       const time_ms=Math.round(p.currentTime*1000);
-      if (last===undefined || Math.abs(time_ms-last)>=1500) {
+      if (last===undefined || Math.abs(time_ms-last)>=(sceneWait?.kind==='video'?250:1500)) {
         last=time_ms; reportActivity('video',videoBinding,{id:video.id,time_ms});
       }
     };
     const p = player.current;
     p?.addEventListener('seeked',send);
     send();
-    const timer=setInterval(send,15000);
+    const waiting=sceneWait?.kind==='video' && sceneWait.conversation_id===videoBinding;
+    const timer=setInterval(send,waiting?500:15000);
     return () => { p?.removeEventListener('seeked',send); clearInterval(timer); };
-  }, [video?.id,videoReading,videoBinding,state.epoch]);
+  }, [video?.id,videoReading,videoBinding,state.epoch,sceneWait]);
   useEffect(() => {
     if (area==='diary' && state.rights['diary.read']) reportActivity('diary',bindings.diary,{action:'打开日记'});
   }, [area,bindings.diary,state.rights['diary.read'],state.epoch]);

@@ -103,10 +103,11 @@ const mock = createServer(async (req, res) => {
     assert.equal(payload.model, 'third-fixture');
     const photo=prompt.find(part=>part.type==='image_url');
     const media = prompt.find(part => part.type === 'video_url');
+    const forceEmpty=prompt.some(part=>part.type==='text' && part.text.includes('合成空回包'));
     assert.ok(photo?.image_url?.url.startsWith('data:image/png;base64,') || media?.video_url?.url.startsWith('data:video/mp4;base64,'));
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ id: 'media-fixture', object: 'chat.completion', created: 1700000000,
-      model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:photo?'棋盘在截图中央。':'已分析测试视频。'}}] }));
+      model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:forceEmpty?'':photo?'棋盘在截图中央。':'已分析测试视频。'}}] }));
     return;
   }
   if (!payload.stream && prompt.includes('读当前页测试素材')) {
@@ -148,6 +149,30 @@ const mock = createServer(async (req, res) => {
     }
     const reply=JSON.parse(finish.content);
     event({content:reply.ok?'场景写入成功。':'场景写入失败 · '+reply.error?.code});
+    event({},'stop');end();return;
+  }
+  if (['轮流等待测试','取消等待测试','等视频位置测试','等翻页测试'].includes(prompt)) {
+    const eventKind={'轮流等待测试':'browser_input','取消等待测试':'browser_input','等视频位置测试':'video_position','等翻页测试':'reader_page'}[prompt];
+    const call=payload.messages.findLast(m=>m.role==='tool');
+    if (!call) {
+      event({tool_calls:[{index:0,id:'wait-event',type:'function',function:{name:'scene_wait',
+        arguments:JSON.stringify({kind:eventKind,value:eventKind==='video_position'?4200:0,seconds:10})}}]});
+      event({},'tool_calls');end();return;
+    }
+    const outcome=JSON.parse(call.content);
+    event({content:outcome.data?.status==='ready'?'本机等待条件已到达 · '+prompt:'等待失败 '+JSON.stringify(outcome.error || outcome.data)});
+    event({},'stop');end();return;
+  }
+  if (prompt==='遮盖副本测试') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    if (calls.length<2) {
+      const name=calls.length?'image_mask':'scene_capture';
+      const args=calls.length?{image_id:calls[0].data.image_id,rectangles:'[[0,0,48,48]]'}:
+        {source:'browser',format:'png',start:-1,end:-1,question:''};
+      event({tool_calls:[{index:0,id:'mask-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();return;
+    }
+    event({content:calls[1].ok?'遮盖副本已保存。':'遮盖失败 '+JSON.stringify(calls[1].error)});
     event({},'stop');end();return;
   }
   if (prompt==='帮我打开延迟测试') {
@@ -223,11 +248,20 @@ const mock = createServer(async (req, res) => {
   if (prompt==='截图落子测试' || prompt==='跨域截图落子测试') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const capture=calls[0],vision=capture?.data?.vision;
-    if (calls.length===3) {
+    const frameArgs={source:'browser',format:'png',start:-1,end:-1,question:'棋盘落点位置在哪里？'};
+    if (calls.length>=3 && calls.length<=7) {
       assert.equal(calls[2].error?.code,'VISUAL_TARGET_STALE');
       assert.equal(calls[1].data.frame,prompt.startsWith('跨域')?'cross_origin':'page');
-      event({tool_calls:[{index:0,id:'canvas-verify',type:'function',function:{name:'browser_action',
-        arguments:JSON.stringify({action:'observe',target:'',value:''})}}]});
+      if (calls.length>=5) assert.equal(calls[4].error?.code,'USER_TURN_REQUIRED');
+      if (calls.length>=6) assert.equal(calls[5].error?.code,'EMPTY_RESPONSE');
+      if (calls.length===7) assert.equal(calls[6].error?.code,'VISUAL_TARGET_STALE');
+      const fresh=calls[3]?.data?.vision;
+      const name=[3,5].includes(calls.length)?'scene_capture':'browser_action';
+      const args=calls.length===3?frameArgs:calls.length===5?{...frameArgs,question:'合成空回包'}:[4,6].includes(calls.length)?
+        {action:'visual_click',target:fresh.id,value:`${Math.floor(fresh.width/2)},${Math.floor(fresh.height/2)}`}:
+        {action:'observe',target:'',value:''};
+      event({tool_calls:[{index:0,id:'canvas-verify-'+calls.length,type:'function',function:{name,
+        arguments:JSON.stringify(args)}}]});
       event({},'tool_calls');end();return;
     }
     if (!calls.length || (calls.length<3 && vision && (calls[1]?.ok ?? true))) {
@@ -565,6 +599,12 @@ try {
   await page.getByRole('textbox', { name: '视频对话消息' }).fill('请给我播放位置');
   await get('发送视频消息').click();
   await show('播放位置 3200 毫秒');
+  await page.getByRole('textbox',{name:'视频对话消息'}).fill('等视频位置测试');
+  await get('发送视频消息').click();
+  await page.getByText('等待场景变化',{exact:false}).last().waitFor();
+  await page.locator('video').evaluate(v=>{v.currentTime=4.5;});
+  await show('本机等待条件已到达 · 等视频位置测试');
+  await page.locator('video').evaluate(v=>{v.currentTime=3.2;});
   const draggable=page.locator('.video-chat-grip');
   const initialChat=await page.locator('.video-chat').boundingBox();
   const grip=await draggable.boundingBox();
@@ -685,6 +725,11 @@ try {
   await pdfCapture.click();
   const evidencePdf=await app.evaluate(()=>global.openedEvidence);
   assert.equal((await readFile(evidencePdf)).subarray(0,5).toString(),'%PDF-');
+  await page.getByRole('textbox',{name:'阅读对话消息'}).fill('等翻页测试');
+  await get('发送阅读消息').click();
+  await page.getByText('等待场景变化',{exact:false}).last().waitFor();
+  await get('上一页').click();
+  await show('本机等待条件已到达 · 等翻页测试');
   await get('关闭阅读对话').click();
   await get('关闭文档').click();
   await show('阅读文档与图片');
@@ -769,6 +814,40 @@ try {
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
   await popup.getByText('网页普通操作完成。',{exact:true}).waitFor();
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('轮流等待测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText(/等待你操作网页/).waitFor();
+  const browserWaitRequests=()=>recorded.filter(entry=>entry.messages.findLast(m=>m.role==='user')?.content==='轮流等待测试').length;
+  const requestsWhileWaiting=browserWaitRequests();
+  await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(browserWaitRequests(),requestsWhileWaiting);
+  await app.evaluate(async ({BrowserWindow,webContents})=>{
+    const owner=BrowserWindow.getAllWindows().find(w=>!w.getParentWindow());
+    owner.focus();
+    const wc=webContents.getAllWebContents().find(c=>c.getURL().endsWith('/example'));
+    wc.focus();
+    for (const type of ['mouseDown','mouseUp']) wc.sendInputEvent({type,x:30,y:105,button:'left',clickCount:1});
+  });
+  await popup.getByText('本机等待条件已到达 · 轮流等待测试',{exact:true}).last().waitFor();
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('取消等待测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText(/等待你操作网页/).waitFor();
+  await popup.getByRole('button',{name:'停止网页对话回复'}).click();
+  await popup.getByText(/等待你操作网页/).waitFor({state:'hidden'});
+  assert.equal(recorded.filter(entry=>entry.messages.findLast(m=>m.role==='user')?.content==='取消等待测试').length,1);
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('遮盖副本测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText('遮盖副本已保存。',{exact:true}).waitFor();
+  await popup.getByRole('button',{name:'查看素材 · 已遮盖 · 本机图片'}).click();
+  const maskedImage=popup.locator('.evidence-image img').last();
+  await maskedImage.waitFor();
+  const maskedData=await maskedImage.getAttribute('src');
+  const black=await app.evaluate(({nativeImage},url)=>
+    [...nativeImage.createFromDataURL(url).crop({x:5,y:5,width:1,height:1}).toBitmap()],maskedData);
+  assert.deepEqual(black,[0,0,0,255]);
+  assert.ok(!recorded.filter(entry=>entry.messages.at(-1)?.content==='遮盖副本测试')
+    .some(entry=>JSON.stringify(entry.messages).includes('image_url')));
+  await popup.getByRole('button',{name:'收起图片 · 已遮盖 · 本机图片'}).click();
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
   await popup.getByText(/先前已发送点击，但最后一次点击未完成/).first().waitFor();
@@ -816,11 +895,13 @@ try {
   await popup.getByText('已保留网页证据。',{exact:true}).waitFor();
   const capture=popup.getByRole('button',{name:'查看素材 · 网页 · 可见截图'}).last();
   await capture.waitFor();
-  await app.evaluate(({shell})=>{ shell.openPath=async path=>{global.openedEvidence=path;return '';}; });
+  await app.evaluate(({shell})=>{ global.unexpectedViewer=0; shell.openPath=async()=>{global.unexpectedViewer++;return '';}; });
   await capture.click();
-  const evidencePath=await app.evaluate(()=>global.openedEvidence);
-  assert.ok(evidencePath);
-  assert.deepEqual((await readFile(evidencePath)).subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+  const inline=popup.locator('.evidence-image img').last();
+  await inline.waitFor();
+  assert.match(await inline.getAttribute('src'),/^data:image\/png;base64,/);
+  assert.equal(await app.evaluate(()=>global.unexpectedViewer),0);
+  await popup.getByRole('button',{name:/收起图片 · 网页/}).click();
   await popup.getByLabel('执行权限').selectOption('free');
   await popup.waitForFunction(()=>document.querySelector('.permission-select').value==='free');
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器标签操作');
@@ -849,6 +930,7 @@ try {
   await popupSend('你再看看');
   await popup.getByText(/还没有读到可见播放器/).waitFor();
   await get('新建标签页').click();
+  await page.locator('.web-tab.selected button[title="新标签页"]').waitFor();
   await addressInput.fill(new URL('/switch-b',base).href);
   await addressInput.press('Enter');
   await show('同名页面');
@@ -858,19 +940,22 @@ try {
     episode=app.context().pages().find(w=>w.url().endsWith('/switch-b'));
     if (!episode) await new Promise(r=>setTimeout(r,100));
   }
+  assert.ok(episode,'Expected the active test player tab');
   await episode.waitForFunction(()=>document.querySelector('video')?.readyState>=2);
   await popupSend('你知道我在看什么电影嘛');
   await popup.getByText(/可见播放器正在播放/).waitFor();
   await popupSend('你现在截屏');
   await popup.getByText('已保存当前网页截图。可点击本条消息里的素材查看。',{exact:true}).waitFor();
   await popup.getByRole('button',{name:/查看素材 · 网页 · 可见截图 · 同名页面/}).click();
-  const currentImage=await app.evaluate(()=>global.openedEvidence);
-  const pixel=await app.evaluate(({nativeImage},file)=>{
-    const shot=nativeImage.createFromPath(file), size=shot.getSize();
+  const preview=popup.locator('.evidence-image img').last();
+  await preview.waitFor();
+  const currentImage=await preview.getAttribute('src');
+  const pixel=await app.evaluate(({nativeImage},url)=>{
+    const shot=nativeImage.createFromDataURL(url), size=shot.getSize();
     return [...shot.crop({x:size.width-10,y:size.height-10,width:1,height:1}).toBitmap().subarray(0,3)];
   },currentImage);
   assert.deepEqual(pixel,[136,102,69]);
-  assert.deepEqual((await readFile(currentImage)).subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+  assert.equal(await app.evaluate(()=>global.unexpectedViewer),0);
   assert.ok(!recorded.some(({messages})=>messages.at(-1)?.content==='你现在截屏' ||
     messages.at(-1)?.content==='你知道我在看什么电影嘛'));
   await popupSend('帮我打开延迟测试');

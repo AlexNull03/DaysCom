@@ -15,6 +15,7 @@ class Scenes:
         key = (conv["id"], kind)
         if params.get("clear") is True:
             self.scenes.pop(key, None)
+            self.scene_waits.notify(key)
             return True
         event = params.get("event", {})
         if kind == "diary":
@@ -41,8 +42,11 @@ class Scenes:
                 previous_seq=self.scenes.get(key,{}).get("data",{}).get("sequence",-1)
                 if data["sequence"]<previous_seq:
                     return False
-        if kind in ("reader", "video") and isinstance(event.get("name"), str):
-            data["name"] = event["name"][:160]
+        if kind in ("reader","video"):
+            if isinstance(event.get("name"),str):
+                data["name"]=event["name"][:160]
+            if isinstance(event.get("id"),str):
+                data["asset_id"]=event["id"][:64]
         if self.scenes.get(key, {}).get("data") != data or kind=="diary" and data["action"]!="打开日记":
             if len(self.scenes) >= 128 and key not in self.scenes:
                 del self.scenes[min(self.scenes, key=lambda item: self.scenes[item]["stamp"])]
@@ -54,6 +58,7 @@ class Scenes:
             else:
                 last={}
             self.scenes[key] = {"kind": kind, "data": data, "stamp": now(), **last}
+            self.scene_waits.notify(key)
         return True
 
     def scene_events(self, cid):

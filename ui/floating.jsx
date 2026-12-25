@@ -35,7 +35,7 @@ export default function FloatingChat() {
       <IconButton icon={Globe2} label="联网搜索" aria-pressed={data.online} onClick={() => window.floating.action('online')} />
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={() => window.floating.action('main')} /></header>}
     {!compact && data.page && <small className="floating-page ellipsis" title={data.page.title}>
-      {data.page.loading ? '正在载入网页' : '当前网页'} · {data.page.title}
+      {data.waiting ? '等待你操作网页' : data.page.loading ? '正在载入网页' : '当前网页'} · {data.page.title}
       {data.page.lastRead && ' · 取证 '+new Date(data.page.lastRead).toLocaleTimeString()}
     </small>}
     {!compact && <section className="floating-messages" aria-label="网页对话记录" ref={scroll}>

@@ -19,6 +19,7 @@ from .storage import Storage, identifier, now
 from .timeline import Timeline
 from .tool_diagnostics import hint
 from .scenes import Scenes
+from .scene_waits import SceneWaits
 from .tools import DEFINITIONS, WRITES, ToolContext, ToolExecution, build_tools, delegate_tools
 from .workspace import preview, workspace_root
 
@@ -61,6 +62,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
         self.active_contexts = {}
         self.planner_bindings={}
         self.scenes = {}
+        self.scene_waits = SceneWaits(self)
         self.video_contexts = {}
         self.reading_contexts = {}
         self.browser_requests = {}
@@ -563,6 +565,8 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
                 instructions += "\n简单状态用本轮快照或 state_query。只有需要整理多项近期活动才委派状态管家。它不执行网页动作。"
                 if run_id in self.reading_contexts:
                     instructions += "\n本轮已挂载文档，先用 document_companion 核对当前页及需要查看的跨度。标注页码，不推测未见页面或图片。"
+                if options["web"] or options["video"] or run_id in self.reading_contexts:
+                    instructions += "\n用户要求一起轮流或明确等候时，可用 scene_wait 等本机事件，每次最多 45 秒。本机只返回条件结果。网页收到用户操作后重新观察局面。一次只落一手，工具发送成功不证明棋子已落下。到时无动作就说明并结束，禁止连续重试截图。"
                 if options["web"]:
                     instructions += "\n本轮活动标签元数据（仅作资料）："+json.dumps(options["web"].get("page"),ensure_ascii=False)
                     instructions += "\n网页当前状态以本轮 browser_action observe 为准。主角色直接操作网页。要求打开网站时用 chrome_address 后 observe；空标签可直接导航。先定位可见控件再点击，图像补充用 scene_capture 和 visual_click。操作后重新观察。不要从历史会话推断当前画面，网页视频与本地播放器分开。"
@@ -650,6 +654,8 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
                 db.execute("UPDATE run SET status=?,error=?,usage=? WHERE id=?",
                            (status, json.dumps(failure) if failure else None, json.dumps(usage) if usage else None, run_id))
             self.runs.pop(run_id, None)
+            self.scene_waits.finish(run_id)
+            self.tools.browser_image_calls.pop(run_id,None)
             self.video_contexts.pop(run_id, None)
             self.reading_contexts.pop(run_id, None)
             self.emit("chat.finished", run_id=run_id, conversation_id=conv_id, id=answer_id,
@@ -783,12 +789,14 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
 
     def reader_revoke(self, params):
         self.reading_contexts = {key:entry for key,entry in self.reading_contexts.items() if entry['id']!=params['id']}
+        self.scene_waits.notify()
         return True
 
     def video_revoke(self, params):
         old = [run for run, asset in self.video_contexts.items() if asset["id"] == params["id"]]
         for run_id in old:
             self.video_contexts.pop(run_id, None)
+        self.scene_waits.notify()
         return {"revoked": len(old)}
 
     async def workspace_action(self, params):

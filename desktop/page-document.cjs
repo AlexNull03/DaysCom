@@ -1,0 +1,197 @@
+﻿function pageTitle(title) {
+  return /账号|手机号|邮箱|\d{7,}|[\w.+-]+@[\w.-]+\.[a-z]+/i.test(title) ? '' : title.slice(0,80);
+}
+
+// Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
+function interact(request) {
+  const sensitive = /密码|验证码|登录|付款|支付|转账|删除|购买|pass(?:word|code|key)|credential|sign[ -]?in|log[ -]?in|one.time|checkout|purchase|payment|delete|transfer|confirm order/i;
+  const privateField = 'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[autocomplete="username"]';
+  const sensitiveContext = item => item.matches(privateField) ||
+    !!item.closest('form:has(' + privateField + '),[role="form"]:has(' + privateField + ')');
+  const privateText = /(?:账号|帳號|帐号|用户[名号]|手机号|邮箱|我的账户|我玩过的)|\d{7,}|[\w.+-]+@[\w.-]+\.[a-z]+/i;
+  const label = item => [item.getAttribute('aria-label'),item.innerText,item.placeholder,item.title,
+    item.querySelector('img[alt]')?.alt].find(s=>s?.trim())?.trim().slice(0,90) || '';
+  const link = item => item.matches('a[href]') ? item.href : '';
+  const ordinaryLink = item => {
+    if (!item.matches('a[href]') || !item.getAttribute('href')?.trim() || item.hasAttribute('download')) return false;
+    try {
+      const url=new URL(item.href);
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password &&
+        !sensitive.test(decodeURIComponent(url.href)) && (!item.target || ['_self','_blank'].includes(item.target)) &&
+        (label(item) || (url.origin===location.origin && !url.search && !url.hash && url.pathname!==location.pathname));
+    } catch { return false; }
+  };
+  const safeButton = el => !el.closest('form,[contenteditable],a[download]') &&
+    !el.matches(':disabled,[aria-disabled=true],button[type=submit]') &&
+    !sensitive.test([el.id,el.getAttribute('name'),label(el),link(el)].join(' ')) &&
+    !privateText.test(label(el)) && (ordinaryLink(el) || (el.matches('button,[role=button]') && !el.closest('a') && !!label(el)));
+  const signature = el => JSON.stringify([link(el),el.target,label(el),el.id]);
+  const frozenTarget = el => {
+    const box=el.getBoundingClientRect();
+    return JSON.stringify([signature(el),box.x,box.y,box.width,box.height]);
+  };
+  const visible = item => {
+    const rect = item.getBoundingClientRect();
+    return item.checkVisibility({opacityProperty:true,visibilityProperty:true}) && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
+      rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
+  };
+  // Keep references inside this isolated document. A replaced link is not the same target.
+  if (request.action==='freeze') {
+    const targets=new Map();
+    for (const el of document.querySelectorAll('a[href],button,[role=button]')) {
+      if (visible(el) && safeButton(el)) targets.set(el,frozenTarget(el));
+      if (targets.size>=500) break;
+    }
+    globalThis.__dayscomShot={id:request.observeId,targets};
+    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY};
+  }
+  if (request.action==='hit' || request.action==='activate_link_at') {
+    const node=document.elementFromPoint(request.x,request.y);
+    const el=node?.closest('a[href],button,[role=button]');
+    if (!el) return false;
+    const shot=globalThis.__dayscomShot;
+    if (document.querySelector(privateField) || !safeButton(el) || !visible(el)) return 'blocked';
+    if (shot?.id!==request.observeId || shot.targets.get(el)!==frozenTarget(el)) return 'changed';
+    if (request.action==='activate_link_at') {
+      if (!ordinaryLink(el)) return 'changed';
+      el.click();
+      return 'dispatched';
+    }
+    return ordinaryLink(el)?'link':'control';
+  }
+  const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
+    .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item)) && !privateText.test(label(item)))
+    .filter(item=>request.action!=='observe' || !request.value || label(item).toLowerCase().includes(request.value.toLowerCase()))
+    .slice(0,160);
+  const controls = nodes.map((item,index) => {
+    const r=item.getBoundingClientRect();
+    return {target:`${index+1}:${label(item)}`,...(ordinaryLink(item) && !label(item)?{hint:'无文字站内链接，按截图位置核对'}:{}),role:item.getAttribute('role') || item.tagName.toLowerCase(),
+      x:Math.round((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2),
+      y:Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)};
+  });
+  if (request.action === 'observe') {
+    // Kept in the isolated world, never on a page-owned DOM node.
+    globalThis.__dayscomView={nodes:new Map(controls.map((item,i)=>[item.target,{node:nodes[i],signature:signature(nodes[i])}])),token:request.observeId};
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let text = '', examined = 0;
+    while (text.length < 3600 && walker.nextNode() && ++examined < 15000) {
+      const el = walker.currentNode.parentElement;
+      if (el && !el.closest('script,style,form,input,textarea,select,[contenteditable]') && visible(el)) {
+        const part=walker.currentNode.textContent.trim().slice(0,500);
+        if (!privateText.test(part)) text += ' ' + part;
+      }
+    }
+    const players=[...document.querySelectorAll('video')].filter(video=>visible(video) && video.readyState>0)
+      .map(video=>{
+        const r=video.getBoundingClientRect(), x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,
+          y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;
+        const hit=document.elementFromPoint(x,y);
+        if (!hit || !(hit===video || video.parentElement?.contains(hit))) return null;
+        return {area:Math.max(0,Math.min(innerWidth,r.right)-Math.max(0,r.left))*
+          Math.max(0,Math.min(innerHeight,r.bottom)-Math.max(0,r.top)),
+          paused:video.paused, currentTime:Number.isFinite(video.currentTime)?Math.round(video.currentTime*10)/10:null,
+          duration:Number.isFinite(video.duration)?Math.round(video.duration*10)/10:null,readyState:video.readyState};
+      }).filter(p=>p && p.area>=10000).sort((a,b)=>b.area-a.area);
+    const [first,second]=players;
+    const ambiguous=first && second && second.area>=first.area*.6;
+    const player=first && !ambiguous ? {paused:first.paused,currentTime:first.currentTime,
+      duration:first.duration,readyState:first.readyState} : null;
+    return { title: privateText.test(document.title)?'':document.title.slice(0,160), text, controls, player,
+      playerStatus:player?'available':ambiguous?'ambiguous':'unavailable',
+      viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY} };
+  }
+  if (request.action === 'scroll') {
+    scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
+    return { scrolled: true };
+  }
+  const observation=globalThis.__dayscomView;
+  const entry=observation?.token===request.observeId?observation.nodes.get(request.target):null;
+  const element=entry?.node;
+  if (!element?.isConnected || entry.signature!==signature(element) || !visible(element) || element.disabled ||
+      (label(element)!==request.target.slice(request.target.indexOf(':')+1)) ||
+      (!label(element) && !ordinaryLink(element) && !(request.action==='click_at' && element.matches('canvas')))) return { error: '目标已变化，请重新查看页面。' };
+  // Never invoke forms or actions on pages with visible credential fields.
+  if ([...document.querySelectorAll(privateField)].some(visible) ||
+      sensitive.test([element.id, element.getAttribute('name'), element.getAttribute('autocomplete'), element.getAttribute('href')].join(' '))) {
+    return { error: '请由用户在网页内手动完成登录及敏感操作。' };
+  }
+  if (['click','click_at','activate_link'].includes(request.action)) {
+    if (element.matches('button[type=submit],form button:not([type]),a[download]') ||
+        (element.matches('a[href]') && !ordinaryLink(element)) || element.matches('[aria-disabled=true]')) {
+      return { error: '敏感表单、下载或外部应用须手动操作。',code:'PERMISSION_DENIED' };
+    }
+    if (request.action==='click_at') {
+      const coords=/^(\d{1,5}),(\d{1,5})$/.exec(request.value);
+      if (!coords) return {error:'坐标须为 x,y。',code:'INVALID_ARGUMENT'};
+      const [x,y]=coords.slice(1).map(Number);
+      if (x>=innerWidth || y>=innerHeight || !element.contains(document.elementFromPoint(x,y))) {
+        return {error:'坐标没有命中所选控件，请重新观察。'};
+      }
+      return {point:{x,y},canvas:element.matches('canvas')};
+    }
+    const box=element.getBoundingClientRect();
+    const x=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
+    const y=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
+    if (!element.contains(document.elementFromPoint(x,y))) {
+      return {error:'目标被遮挡或已移动，请重新观察。'};
+    }
+    if (request.action==='activate_link') {
+      if (!ordinaryLink(element)) return {error:'链接已经变化。'};
+      element.click();
+      return {action:'click',target:request.target,verified:false};
+    }
+    if (ordinaryLink(element)) return {link:true};
+    return {point:{x,y},canvas:element.matches('canvas')};
+  }
+  else if (request.action === 'input' && element.matches('input[type=text],input[type=search],textarea')) {
+    element.focus();
+    element.value = request.value;
+    element.dispatchEvent(new Event('input',{ bubbles: true }));
+  } else if (request.action === 'select' && element.tagName === 'SELECT' && [...element.options].some(o => o.value === request.value)) {
+    element.value = request.value;
+    element.dispatchEvent(new Event('change',{ bubbles: true }));
+  } else return { error: '此控件不支持该操作。' };
+  return { action: request.action, target: request.target, verified:false, detail:'操作已发送，请重新观察结果。' };
+}
+
+// Coordinates are in the current page, not in Windows desktop space.
+function canvasHit(x,y) {
+  const sensitive='input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-],input[autocomplete*="password"]';
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 || x>=innerWidth || y>=innerHeight ||
+      document.querySelector(sensitive)) return false;
+  let node=document.elementFromPoint(x,y);
+  for (let depth=0;node?.tagName==='IFRAME' && depth<2;depth++) {
+    const rect=node.getBoundingClientRect(), doc=node.contentDocument;
+    if (Math.abs(rect.width-node.offsetWidth)>1 || Math.abs(rect.height-node.offsetHeight)>1 ||
+        getComputedStyle(node).transform!=='none') return false;
+    if (!doc) {
+      // Identify an unambiguous direct child; never use a model-provided URL or frame ID.
+      if (depth!==0 || !/^https?:/.test(node.src) || node.srcdoc ||
+          [...document.querySelectorAll('iframe')].filter(frame=>frame.src===node.src && frame.name===node.name).length!==1) return false;
+      const childX=x-rect.left-node.clientLeft,childY=y-rect.top-node.clientTop;
+      return childX>=0 && childY>=0 && childX<node.clientWidth && childY<node.clientHeight
+        ? {src:node.src,name:node.name,x:childX,y:childY} : false;
+    }
+    if (doc.querySelector(sensitive)) return false;
+    x-=rect.left+node.clientLeft;y-=rect.top+node.clientTop;
+    node=doc.elementFromPoint(x,y);
+  }
+  return node?.tagName==='CANVAS' && !node.closest('a,button,form,[role=button],[contenteditable]') &&
+    getComputedStyle(node).visibility==='visible';
+}
+
+function childCanvasHit(x,y) {
+  // Executed as a fixed, read-only probe. No content or model-provided script is returned.
+  if (x<0 || y<0 || x>=innerWidth || y>=innerHeight ||
+      document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')) return false;
+  const node=document.elementFromPoint(x,y);
+  return node?.tagName==='CANVAS' && !node.closest('form,a,button,[role=button],[contenteditable]') &&
+    getComputedStyle(node).visibility==='visible';
+}
+
+function evaluate(wc, fn, ...args) {
+  const serialized=args.map(value=>JSON.stringify(value)).join(',');
+  return wc.executeJavaScriptInIsolatedWorld(999,[{code:`(${fn.toString()})(${serialized})`}]);
+}
+
+module.exports={pageTitle,interact,canvasHit,childCanvasHit,evaluate};

@@ -1,4 +1,4 @@
-const { mkdir, readdir, stat, copyFile, lstat, realpath, rm } = require('node:fs/promises');
+const { mkdir, readdir, stat, copyFile, lstat, realpath, rm, readFile } = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -45,4 +45,30 @@ async function discard(root, profile, conversation) {
   for (const key of await readdir(folder)) if (token.test(key)) await rm(path.join(folder,key),{force:true});
 }
 
-module.exports={keep,lookup,discard};
+async function readPng(file) {
+  const info=await stat(file);
+  if (info.size>16*1024*1024) throw new Error('图片过大。');
+  const bytes=await readFile(file);
+  if (bytes.length<24 || bytes.length>16*1024*1024 ||
+      !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ||
+      bytes.toString('ascii',12,16)!=='IHDR') throw new Error('图片损坏或格式不支持。');
+  const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
+  if (!width || !height || width*height>18000000) throw new Error('图片尺寸超出限制。');
+  return {bytes,width,height};
+}
+
+function maskBitmap(bitmap,width,height,boxes) {
+  if (!Array.isArray(boxes) || !boxes.length || boxes.length>24 ||
+      bitmap.length!==width*height*4) throw new Error('图片或遮盖区域无效。');
+  for (const box of boxes) {
+    if (!Array.isArray(box) || box.length!==4 || !box.every(Number.isSafeInteger)) throw new Error('坐标无效。');
+    const [x,y,w,h]=box;
+    if (x<0 || y<0 || w<1 || h<1 || x+w>width || y+h>height) throw new Error('遮盖区域超出原图。');
+    const line=Buffer.alloc(w*4);
+    for (let p=3;p<line.length;p+=4) line[p]=255;
+    for (let row=y;row<y+h;row++) line.copy(bitmap,(row*width+x)*4);
+  }
+  return bitmap;
+}
+
+module.exports={keep,lookup,discard,readPng,maskBitmap};

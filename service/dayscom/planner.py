@@ -120,6 +120,8 @@ class Planner:
         if key not in ('calendar.read','calendar.write','diary.read','diary.write','reader.read','video.read'):
             raise ValueError()
         self.storage.pref(key, 'on' if params['enabled'] is True else 'off')
+        if key in ("reader.read","video.read"):
+            self.scene_waits.notify()
         return {'key':key,'enabled':self.storage.pref(key) == 'on'}
 
     def calendar_query(self, params):

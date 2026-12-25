@@ -1,5 +1,8 @@
 """Public, fixed guidance. Never include tool payloads, supplier bodies or paths."""
 HINTS={
+    "BROWSER_PAUSED":"网页操作已暂停。恢复后可重新发起。",
+    "PAGE_LOAD_FAILED":"活动标签加载失败，请检查地址和页面。",
+    "USER_TURN_REQUIRED":"本轮已操作画布，等用户完成后再观察下一步。",
     "STATUS_FALLBACK":"状态整理服务未返回，已使用本机状态。",
     "CONTEXT_REQUIRED":"打开并挂载对应资料或网页，并检查当前对话的共享开关。",
     "PERMISSION_DENIED":"此动作未授权或需要由你手动完成；检查对应场景开关。",
