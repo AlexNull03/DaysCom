@@ -26,6 +26,7 @@ class BrowserSession {
   invalidate() {
     for (const turn of this.turns.values()) {
       turn.frame=null;
+      turn.board=null;
       turn.observation=null;
     }
     this.changed();

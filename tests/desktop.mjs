@@ -42,6 +42,32 @@ const iframeGame=createServer((_req,res)=>{
 await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
 const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/relay') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<title>五子棋双人测试</title><canvas width="450" height="450" aria-label="五子棋棋盘"
+       style="position:fixed;left:15px;top:4px;width:min(450px,96vh);height:min(450px,96vh)"></canvas><output>0</output>
+       <script>
+       const c=document.querySelector('canvas'),ctx=c.getContext('2d');
+       ctx.fillStyle='#e2b77b';ctx.fillRect(0,0,450,450);
+       ctx.strokeStyle='#594c32';ctx.lineWidth=1.5;
+       for(let i=0;i<15;i++) {
+         const p=22+i*29;
+         ctx.beginPath();ctx.moveTo(22,p);ctx.lineTo(428,p);ctx.moveTo(p,22);ctx.lineTo(p,428);ctx.stroke();
+       }
+       const moves=[];
+       c.addEventListener('click',e=>{
+         if(!e.isTrusted) return;
+         const r=c.getBoundingClientRect();
+         const x=Math.round(((e.clientX-r.left)*450/r.width-22)/29);
+         const y=Math.round(((e.clientY-r.top)*450/r.height-22)/29);
+         if(x<0||y<0||x>=15||y>=15||moves.includes(x+','+y))return;
+         ctx.fillStyle=moves.length%2?'#f8f8f8':'#292929';
+         ctx.beginPath();ctx.arc(22+x*29,22+y*29,12,0,Math.PI*2);ctx.fill();
+         moves.push(x+','+y);document.querySelector('output').textContent=moves.length;
+       });
+       </script>`);
+    return;
+  }
   if (req.url==='/fixture.mp4') {
     res.setHeader('Content-Type','video/mp4');
     res.end(await readFile(video));return;
@@ -68,7 +94,8 @@ const mock = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(`<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent='已展开详情'">展开详情</button>
       <canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
-      <output aria-label="棋局">未落子</output><script>
+      <output aria-label="棋局">未落子</output>
+      <button onclick="this.textContent='已恢复一次';this.dataset.clicks=String(Number(this.dataset.clicks||0)+1)">恢复按钮</button><script>
       const board=document.querySelector('canvas'), ctx=board.getContext('2d');
       ctx.fillStyle='#e4bf83';ctx.fillRect(0,0,600,400);
       for(let i=20;i<600;i+=40){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,400);ctx.stroke();}
@@ -212,6 +239,43 @@ const mock = createServer(async (req, res) => {
   if (prompt==='请点击入口试试') {
     assert.equal(payload.tool_choice?.function?.name,'browser_action');
     event({content:'点进去了！看清了虚构界面。'});event({},'stop');end();return;
+  }
+  if (prompt==='当前屏幕情况怎么样？') {
+    event({content:'我刚调用了 Browser Use 工具。我看到棋盘显示有六颗棋子。'});event({},'stop');end();return;
+  }
+  if (prompt==='请点击恢复按钮') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const recover=payload.messages.some(m=>m.role==='system' && m.content.includes('恢复原因 INVALID_ARGUMENT'));
+    assert.ok(!payload.messages.some(m=>m.role==='assistant' && m.content?.includes('没有浏览器工具调用记录')));
+    const send=(action,target='',value='')=>{
+      event({tool_calls:[{index:0,id:'recover-'+recover+'-'+calls.length,type:'function',function:{
+        name:'browser_action',arguments:JSON.stringify({action,target,value})}}]});
+      event({},'tool_calls');end();
+    };
+    if (!calls.length) return send('observe');
+    const last=calls.at(-1);
+    const full=calls.findLast(item=>item.data?.controls);
+    const target=full?.data.controls.find(item=>item.target.endsWith(':恢复按钮'))?.target;
+    if (!recover) {
+      if (last.error) {
+        assert.equal(last.error.code,'INVALID_ARGUMENT');
+        assert.equal(last.error.retryable,true);
+        event({content:'已经点开了。'});event({},'stop');end();return;
+      }
+      if (last.data.reused) {
+        assert.equal(last.data.observation_id,full.data.observation_id);
+        assert.equal(last.data.controls,undefined);
+        return send('click_at',target,'wrong-coordinates');
+      }
+      // The first visible tool status may resize the viewport, requiring a new observation.
+      assert.ok(calls.length<4,'A stable viewport should reuse a duplicate observation');
+      return send('observe');
+    }
+    if (calls.length===1) return send('click',target);
+    if (calls.length===2) return send('observe');
+    assert.ok(calls[2].data.controls.some(item=>item.target.endsWith(':已恢复一次')));
+    assert.notEqual(calls[2].data.observation_id,calls[0].data.observation_id);
+    event({content:'恢复按钮已按下。'});event({},'stop');end();return;
   }
   if (prompt==='校验页面边界') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
@@ -810,6 +874,17 @@ try {
   await popup.getByRole('button',{name:'发送网页消息'}).click();
   await popup.getByText(/这轮没有可核实的点击记录/).waitFor();
   assert.equal(await popup.getByText(/虚构界面/).count(),0);
+  const sendTestMessage=async message=>{
+    await popup.getByRole('textbox',{name:'网页对话消息'}).fill(message);
+    await popup.getByRole('button',{name:'发送网页消息'}).click();
+  };
+  await sendTestMessage('当前屏幕情况怎么样？');
+  await popup.getByText(/这轮没有浏览器工具调用记录/).waitFor();
+  assert.equal(await popup.getByText(/六颗棋子/).count(),0);
+  await sendTestMessage('请点击恢复按钮');
+  await popup.getByText('恢复按钮已按下。',{exact:true}).waitFor();
+  assert.equal(await web.getByRole('button',{name:'已恢复一次'}).getAttribute('data-clicks'),'1');
+  await popup.screenshot({path:path.join(evidence,'browser-recovery.png')});
   await popup.getByRole('textbox', { name:'网页对话消息' }).fill('操作页面测试');
   await popup.getByRole('button', { name:'发送网页消息' }).click();
   await web.getByRole('button',{name:'已展开详情'}).waitFor();
@@ -967,6 +1042,36 @@ try {
   releaseDelayedNavigation();
   await popup.getByText(/这轮网页操作没有完成。页面/).waitFor();
   assert.match(await addressInput.inputValue(),/\/switch-a$/);
+  await addressInput.fill(new URL('/relay',base).href);
+  await addressInput.press('Enter');
+  await show('五子棋双人测试');
+  const board=app.context().pages().find(w=>w.url().endsWith('/relay'));
+  await board.locator('canvas').waitFor();
+  const count=recorded.length;
+  await popupSend('我自己找了一个网站，你跟我一起玩吧，你先下');
+  const moves=board.locator('output');
+  const waitCount=async n=>board.waitForFunction(n=>document.querySelector('output').textContent===String(n),n,{timeout:10000});
+  await waitCount(1);
+  for (let i=0;i<3;i++) {
+    await popup.getByText(/等待你操作网页/).waitFor({timeout:5000});
+    await new Promise(r=>setTimeout(r,220));
+    const box=await board.locator('canvas').boundingBox();
+    await board.mouse.click(box.x+box.width*(22+i*29)/450,box.y+box.height*(22+29)/450);
+    await waitCount(3+i*2);
+  }
+  await popup.getByText(/四手上限/).waitFor({timeout:5000});
+  assert.equal(await moves.textContent(),'7');
+  assert.equal(recorded.length,count);
+  await popupSend('你没有调用工具啊');
+  await popup.getByText(/当前棋盘有 4 枚黑子、3 枚白子/).waitFor();
+  assert.equal(await moves.textContent(),'7');
+  await popup.screenshot({path:path.join(evidence,'board-handoff.png')});
+  await popupSend('你继续');
+  await popup.getByText(/等待你操作网页/).waitFor({timeout:5000});
+  assert.equal(await moves.textContent(),'7');
+  await popup.getByRole('button',{name:'停止网页对话回复'}).click();
+  await popup.getByText(/等待你操作网页/).waitFor({state:'hidden'});
+  assert.equal(recorded.length,count);
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await addressInput.fill(new URL('/example',base).href);

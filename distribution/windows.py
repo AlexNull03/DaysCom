@@ -94,7 +94,7 @@ def installer(folder, version, compiler):
         raise FileExistsError('安装版已存在。')
     if not (folder/'DaysCom.exe').is_file():
         raise FileNotFoundError('请先构建免安装版本。')
-    subprocess.run([str(compiler),f'/DReleaseVersion={version}',f'/DBundle={folder}',
+    subprocess.run([str(compiler),f'/DReleaseVersion={version}',f'/DBundle={folder}',f'/F{output.stem}',
                     f'/O{folder.parent}',str(ROOT/'distribution/DaysCom.iss')],check=True,cwd=ROOT)
     if not output.is_file():
         raise FileNotFoundError(output)
@@ -106,11 +106,15 @@ if __name__=='__main__':
     action.add_argument('--archive',action='store_true')
     action.add_argument('--portable',action='store_true')
     action.add_argument('--installer',type=Path,metavar='ISCC_EXE')
+    parser.add_argument('--revision',help='同版本修订的独立产物后缀，例如 repair1')
     args=parser.parse_args()
     version=json.loads((ROOT/'package.json').read_text(encoding='utf-8-sig'))['version']
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
         raise ValueError('package.json 的版本号须为主版本.次版本.修订号。')
-    folder=(ROOT/'release'/f'DaysCom-{version}').resolve()
+    if args.revision is not None and not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,23}',args.revision):
+        parser.error('--revision 仅支持 1–24 个小写字母、数字和连字符，且须以字母或数字起始。')
+    suffix=f'-{args.revision}' if args.revision else ''
+    folder=(ROOT/'release'/f'DaysCom-{version}{suffix}').resolve()
     if folder.parent!=(ROOT/'release').resolve():
         raise ValueError('发布目录必须位于 release 内。')
     if args.archive:

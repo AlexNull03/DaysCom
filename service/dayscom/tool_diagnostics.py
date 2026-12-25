@@ -1,5 +1,7 @@
 """Public, fixed guidance. Never include tool payloads, supplier bodies or paths."""
 HINTS={
+    "MOVE_UNCONFIRMED":"鼠标点击已经发出，目标交叉点没有可核实的新棋子。为避免多下一手，已暂停接力。",
+    "BOARD_CHANGED":"棋盘已经变化，请保持完整棋盘可见后再继续。",
     "BROWSER_PAUSED":"网页操作已暂停。恢复后可重新发起。",
     "PAGE_LOAD_FAILED":"活动标签加载失败，请检查地址和页面。",
     "USER_TURN_REQUIRED":"本轮已操作画布，等用户完成后再观察下一步。",

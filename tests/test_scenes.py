@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
+from dayscom.board_play import choose_cell, requested_play
+from dayscom.browser_evidence import BrowserEvidence, browser_history
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
 from dayscom.tools import ToolContext, page_selection, build_tools, DELEGATES
@@ -26,6 +28,39 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(store.profiles.close)
         self.addCleanup(store.db.close)
         self.cid=self.app.conversation_new({})['id']
+
+    def test_browser_history_and_reply_require_current_evidence(self):
+        history = [
+            dict(role="user", body="陪我一起玩五子棋", config=None),
+            dict(role="assistant", body="已经落子 H8", config='{"web":{"read":true}}'),
+            dict(role="user", body="你继续", config=None),
+        ]
+        self.assertEqual([m["content"] for m in browser_history(history)], [history[0]["body"], history[2]["body"]])
+        evidence = BrowserEvidence("你继续", "free")
+        self.assertIn("没有可核实的落子", evidence.answer("黑棋已落子 H7"))
+        self.assertIn("没有取得当前页面", evidence.answer("我看到棋盘显示六颗棋子"))
+        evidence.record("browser", {"action":"canvas_click"}, "OK", {"hit":"canvas"})
+        evidence.record("browser", {"action":"observe"}, "OK", {"tab_id":"a"})
+        self.assertIn("没有核实", evidence.answer("黑棋已落子 H7"))
+
+    def test_browser_recovery_distinguishes_rejection_from_possible_input(self):
+        evidence = BrowserEvidence("请点击入口", "free")
+        evidence.record("browser", {"action":"click_at"}, "INVALID_ARGUMENT")
+        evidence.record("browser", {"action":"observe"}, "OK", {"tab_id":"a"})
+        self.assertEqual(evidence.recovery, "INVALID_ARGUMENT")
+        self.assertFalse(evidence.retry_blocked)
+        evidence.record("browser", {"action":"canvas_click"}, "USER_TURN_REQUIRED")
+        self.assertTrue(evidence.retry_blocked)
+        self.assertEqual(evidence.recovery, "")
+        self.assertIn("等用户", evidence.answer("已经点了"))
+
+    def test_board_invitation_and_chosen_cell(self):
+        self.assertTrue(requested_play("你继续", ["陪我一起玩五子棋吧"]))
+        self.assertFalse(requested_play("你继续", ["陪我一起玩五子棋吧", "先不玩"]))
+        self.assertFalse(requested_play("为什么不继续下？", ["陪我一起玩五子棋吧"]))
+        self.assertEqual(choose_cell({"black":[], "white":[], "next":"black"}), "H8")
+        board={"black":["A1","B1","C1","D1"], "white":["A4","B4","C4","D4"], "next":"black"}
+        self.assertEqual(choose_cell(board), "E1")
 
     def test_pdf_page_bounds_and_order(self):
         source=self.root/'source.pdf'
@@ -141,10 +176,12 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
         self.assertNotIn("Flash",proof.answer("Flash 无法运行"))
         proof.record("browser",{"action":"visual_click"},"OK",{"hit":"canvas"})
-        self.assertIn("还没有",proof.answer("已落子"))
+        self.assertIn("没有核实",proof.answer("已落子"))
         proof.record("browser",{"action":"observe"},"OK")
-        self.assertIn("需要新的",proof.answer("已落子"))
+        self.assertIn("没有核实",proof.answer("已落子"))
         proof.record("scene_capture",{"source":"browser","format":"png","question":"结果"},"OK",{"text":"棋盘","preview":True})
+        self.assertIn("没有核实",proof.answer("已落子"))
+        proof.record("browser",{"action":"board_play"},"OK",{"verified":True})
         self.assertEqual(proof.answer("已落子"),"已落子")
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
         self.assertIn("最后一次点击未完成",proof.answer("已经打开并落子"))

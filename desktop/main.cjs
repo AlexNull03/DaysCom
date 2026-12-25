@@ -99,13 +99,14 @@ function notify(value) {
     const reply = data => owner.send('browser.complete', { trace: value.trace, ...data }, value.epoch).catch(() => {});
     if (!browser || value.epoch !== profileEpoch) { reply({ failed: true }); return; }
     if (value.check_only) {
-      try {
-        const grant=browser.control.validate(value.grant,value.expected);
-        if (value.accept_image) browser.control.acceptImage(value.run_id,value.accept_image,value.grant,value.expected);
-        reply({data:{grant,page:browser.control.publicPage()}});
-      } catch (error) {
-        reply({failed:true,code:error.code,reason:error.message});
-      }
+      const control=browser.control;
+      (async () => {
+        const grant=control.validate(value.grant,value.expected);
+        if (value.accept_image) control.acceptImage(value.run_id,value.accept_image,value.grant,value.expected);
+        const unchanged=value.check_observation ?
+          await control.observationCurrent(value.run_id,value.grant,value.expected) : undefined;
+        return {grant,page:control.publicPage(),unchanged};
+      })().then(data=>reply({data}),error=>reply({failed:true,code:error.code,reason:error.message}));
       return;
     }
     const controller=new AbortController();

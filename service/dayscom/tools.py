@@ -75,8 +75,8 @@ DEFINITIONS = (
         "value":{"type":"integer","description":"视频填写要到达的毫秒数，浏览器和阅读填 0。"},
         "seconds":{"type":"integer","description":"1 到 45 秒，单轮最多三次。"},
     }),
-    Definition("browser_action", "先 observe，value 留空看所有可见入口，或填控件关键词筛选。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
-        "action": {"type":"string", "enum":["observe", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
+    Definition("browser_action", "先 observe，value 填控件关键词筛选或留空。board_read 查看完整的 15 路五子棋盘。board_play 仅供已授权的本机接力流程，target 为新棋盘编号，value 为交叉点。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
+        "action": {"type":"string", "enum":["observe", "board_read", "board_play", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
         "target": {"type":"string", "description":"DOM 控件标识；标签 ID；visual_click 或兼容的 canvas_click 填本轮视觉结果 vision.id；无目标留空"},
@@ -365,7 +365,7 @@ class ToolExecution:
                           retryable=code in ("MEDIA_BUSY","MEDIA_UNAVAILABLE"),stage="prepare")
         return reply["data"]
 
-    async def invoke(self, context, definition, args):
+    async def invoke(self, context, definition, args, *, local_board=False):
         trace = identifier()
         code, decision = "OK", "completed"
         record=None
@@ -413,7 +413,7 @@ class ToolExecution:
             elif definition.operation in ('planner_query','planner_change'):
                 data = await self.planner(context, definition.operation, args, trace)
             elif definition.operation == "browser":
-                data = await self.browser(context, args, trace)
+                data = await self.browser(context, args, trace,local_board=local_board)
             elif definition.operation == "video_position":
                 video = self.service.video_contexts.get(context.run_id)
                 if video is None:
@@ -446,6 +446,11 @@ class ToolExecution:
         except Failure as error:
             code, decision = error.code, "rejected"
             record=result(error=error,trace_id=trace)
+            if error.code in ("VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","EMPTY_RESPONSE","PAGE_LOADING","BOARD_CHANGED") or (
+                    definition.operation=="browser" and error.code=="INVALID_ARGUMENT"):
+                record["error"].update(retryable=True,recovery=hint(error.code))
+            elif error.code=="USER_TURN_REQUIRED":
+                record["error"].update(retryable=False,recovery="请等用户接手，用 scene_wait 等待输入。不要重发点击。")
             return record
         except asyncio.CancelledError:
             code, decision = "CANCELLED", "cancelled"
@@ -633,6 +638,12 @@ class ToolExecution:
             if target and self.service.resolve_purpose(kind)!=target:
                 raise Failure("STALE_TARGET","专项模型已经更换。")
         check()
+        if source=="browser" and context.browser_evidence:
+            state=context.browser_evidence
+            if (state.dispatched or state.navigated) and not state.observed:
+                fresh=await self.service.page_tool(context,"browser",{"action":"observe","target":"","value":""})
+                if not fresh["ok"]:
+                    raise Failure(fresh["error"]["code"],fresh["error"]["message"],stage="browser")
         pending=asyncio.get_running_loop().create_future()
         self.service.media_requests[trace]=pending
         try:
@@ -763,24 +774,37 @@ class ToolExecution:
             rows = self.service.calendar_query({'from':str(day),'to':str(day+timedelta(days=1)),'zone':args['zone']})
         return {'entries':rows[:20],'truncated':len(rows)>20}
 
-    async def browser(self, context, args, trace):
+    async def browser(self, context, args, trace, *, local_board=False):
         grant = context.web
-        reading = args["action"] == "observe"
+        reading = args["action"] in ("observe","board_read")
+        if args["action"]=="board_play" and not local_board:
+            raise Failure("PERMISSION_DENIED","只有用户邀请的本机接力流程可以落子。")
         if not grant:
             raise Failure("CONTEXT_REQUIRED", "请打开网页、挂载当前会话并开启网页读取或 Browser Use。")
         if not (grant.get("chrome") if args["action"].startswith("chrome_") else (grant["read"] or grant.get("chrome")) if reading else grant.get("chrome") or grant["write"]):
             raise Failure("PERMISSION_DENIED", "请开启对应的网页权限。")
         if len(args["target"]) > 120 or len(args["value"]) > 500:
             raise Failure("INVALID_ARGUMENT", "网页操作内容超出范围。")
-        if args["action"] not in ("observe","chrome_list"):
+        evidence=context.browser_evidence
+        if args["action"]=="observe" and evidence and evidence.observation:
+            previous=evidence.observation
+            query=args["value"].strip()
+            if (evidence.last_observe==query and monotonic()-evidence.observed_at<6
+                    and not previous.get("loading") and previous.get("playerStatus")=="unavailable"):
+                current=await self.browser_checkpoint(context,expected=previous,check_observation=True)
+                if current.get("unchanged"):
+                    return {key:previous[key] for key in ("tab_id","sequence","title","observation_id","captured_at")} | {
+                        "reused":True,"detail":"页面和查询未改变，沿用上一份观察和控件标识。"}
+        if args["action"] not in ("observe","board_read","chrome_list"):
             await self.authorize(context, trace, "操作当前浏览器", {
                 "query": "动作 " + args["action"] + "\n目标 " + args["target"] + "\n内容 " + args["value"]
             }, changes=True)
         return await self.browser_rpc(context,trace,{"args":args})
 
-    async def browser_checkpoint(self, context, expected=None, accept_image=None):
+    async def browser_checkpoint(self, context, expected=None, accept_image=None, *, check_observation=False):
         return await self.browser_rpc(context,identifier(),{
-            "check_only":True,"expected":expected,"accept_image":accept_image})
+            "check_only":True,"expected":expected,"accept_image":accept_image,
+            "check_observation":check_observation})
 
     async def browser_rpc(self, context, trace, payload):
         future = asyncio.get_running_loop().create_future()
@@ -790,10 +814,10 @@ class ToolExecution:
             response = await asyncio.wait_for(future, 120)
             if not response.get("data"):
                 code=response.get("code")
-                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","USER_TURN_REQUIRED","CANCELLED"):
+                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","USER_TURN_REQUIRED","BOARD_CHANGED","MOVE_UNCONFIRMED","RESULT_UNKNOWN","RESOURCE_LIMIT","CANCELLED"):
                     code="STALE_TARGET"
                 raise Failure(code,response.get("reason") or "网页、权限或目标发生变化。",
-                              retryable=code in ("PAGE_LOADING","STALE_TARGET","VISUAL_TARGET_STALE"),stage="browser")
+                              retryable=code in ("PAGE_LOADING","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","BOARD_CHANGED"),stage="browser")
             return response["data"]
         except TimeoutError:
             raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None

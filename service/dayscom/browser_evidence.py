@@ -1,10 +1,16 @@
 """Current-turn browser evidence from the host and registered tools."""
 import re
+import json
+from time import monotonic
 from dataclasses import dataclass
 
 from .tool_diagnostics import hint
 
 CLICK = {"click", "click_at", "visual_click", "canvas_click"}
+RECOVERABLE = {"VISUAL_TARGET_MISS", "VISUAL_TARGET_STALE", "PAGE_LOADING", "EMPTY_RESPONSE", "INVALID_ARGUMENT"}
+STOP_RETRY = {"PERMISSION_DENIED","APPROVAL_REQUIRED","APPROVAL_EXPIRED","STALE_TARGET","CANCELLED",
+              "USER_TURN_REQUIRED","BROWSER_NOT_VISIBLE","BROWSER_PAUSED","RESULT_UNKNOWN","MOVE_UNCONFIRMED",
+              "TOOL_FAILED","PAGE_LOAD_FAILED","RESOURCE_LIMIT"}
 NAV = {"chrome_address", "chrome_new", "chrome_switch", "chrome_back", "chrome_forward", "chrome_refresh"}
 STOP = re.compile(r"^(?:不要|别|不用|无需|先不|停止|暂停|怎么|如何|为什么)")
 CLICK_REQUEST = re.compile(r"(?:点击|点一下|点开|点进|落子|下一手)")
@@ -16,6 +22,26 @@ SCREEN_CLAIM = re.compile(r"(?:我截了|已经截[屏图]|已截[屏图]|截图
 COMPLETION = re.compile(r"(?:^|[。！\n])\s*(?:我(?:已经|已)|已经|已|我刚刚|刚刚|我帮你)(?:点击了|点开了|打开了|进入了|切换了|落子)")
 
 
+ACTION_CLAIM = re.compile(r"点过了|点进去了|我(?:走了|下了|下的是|落好了)|(?:已经|刚才|成功).{0,8}(?:落上|点了|按下)|(?:棋子|黑棋|白棋).{0,8}落在|(?:点击|调用).{0,8}成功")
+PAGE_CLAIM = re.compile(r"(?:屏幕|页面|网页|棋盘|画面|标签页).{0,10}(?:显示|出现|出来了|加载|现在|上有|停在)|我(?:刚|现在|已经)?(?:看到|看见|看了)|盘面上|当前标签|棋盘上|找到了?入口|刚才我说要走")
+TOOL_CLAIM = re.compile(r"(?:我(?:刚刚?|已经|已)?|已|已经)(?:调用|使用)了?.{0,16}(?:工具|browser[ -]?use)", re.I)
+BOARD_CLAIM = re.compile(r"(?:落子成功|已落子|走了|我下的是|棋子已|刚下了|下好了|落好了|落上去了|连成.{1,3}子)")
+
+
+def browser_history(history):
+    """Keep the user's dialogue. Past web replies cannot certify current page state."""
+    messages=[]
+    for row in history:
+        if row["role"]=="assistant" and row.get("config"):
+            try:
+                if json.loads(row["config"]).get("web"):
+                    continue
+            except (ValueError,AttributeError):
+                continue
+        messages.append({"role":row["role"],"content":row["body"]})
+    return messages
+
+
 @dataclass
 class BrowserEvidence:
     request: str
@@ -25,9 +51,16 @@ class BrowserEvidence:
     navigated: bool = False
     observed: bool = False
     analyzed: bool = False
-    canvas: bool = False
     captured: bool = False
     latest: dict | None = None
+    play: bool = False
+    observation: dict | None = None
+    recovery: str = ""
+    observed_at: float = 0
+    last_observe: str | None = None
+    retry_blocked: bool = False
+    verified_move: bool = False
+    browser_record: bool = False
 
     @property
     def intent(self):
@@ -50,7 +83,17 @@ class BrowserEvidence:
 
     def record(self, operation, args, code, data=None):
         payload = data or {}
-        if operation == "scene_capture" and args.get("source") == "browser":
+        web_capture = operation=="scene_capture" and args.get("source")=="browser"
+        if operation=="browser" or web_capture:
+            self.browser_record=True
+            if code in RECOVERABLE:
+                self.recovery=code
+            elif code in STOP_RETRY:
+                self.retry_blocked=True
+                self.recovery=""
+            elif code=="OK" and (web_capture or args["action"]!="observe" or self.recovery=="PAGE_LOADING"):
+                self.recovery=""
+        if web_capture:
             if code == "OK" and args.get("format") == "png":
                 self.captured = payload.get("preview") is True
                 self.analyzed = bool(args.get("question", "").strip() and payload.get("text", "").strip())
@@ -58,13 +101,35 @@ class BrowserEvidence:
             elif self.intent == "capture":
                 self.last_error = code
             return
+        if operation=="scene_wait" and args.get("kind")=="browser_input":
+            self.observation=None
+            self.observed=self.analyzed=False
+            self.latest=None
         if operation != "browser":
             return
         action = args["action"]
         if action == "observe":
+            if code!="OK":
+                self.observation=None
+                self.observed=False
+                self.latest=None
             if code == "OK" and not payload.get("blank"):
+                if payload.get("reused"):
+                    return
+                self.observed_at = monotonic()
+                self.observation = payload
+                self.last_observe = args.get("value","").strip()
                 self.observed = True
                 self.latest = payload if payload.get("tab_id") is not None else self.latest
+            return
+        if action=="board_read" and code=="OK" and payload.get("available"):
+            self.observed=True
+            self.latest=payload
+            return
+        if action=="board_play" and code=="OK" and payload.get("verified"):
+            self.verified_move=True
+            self.observed=True
+            self.latest=payload
             return
         if action in NAV and code == "OK":
             self.navigated = True
@@ -72,15 +137,20 @@ class BrowserEvidence:
             self.last_error = "" if code == "OK" else code
         if action in CLICK and code == "OK":
             self.dispatched = True
-            self.canvas = payload.get("hit") == "canvas" or action == "canvas_click"
         if code == "OK" and action != "chrome_list":
             self.observed = self.analyzed = self.captured = False
             self.latest = None
+            self.observation = None
+            self.last_observe = None
 
     def answer(self, text):
         if self.last_error:
             sent = "先前已发送点击，但最后一次点击未完成。" if self.dispatched else "这轮网页操作没有完成。"
             return sent + hint(self.last_error)
+        if self.recovery:
+            return hint(self.recovery)
+        if not self.browser_record and TOOL_CLAIM.search(text):
+            return "这轮没有浏览器工具调用记录，无法确认网页状态或操作结果。"
         if self.intent == "capture" and not self.captured:
             return "本轮没有取得可打开的截图。"
         if self.intent == "observe" and not self.observed:
@@ -89,14 +159,22 @@ class BrowserEvidence:
             return "当前是禁止执行模式，未发出导航。可切换到询问执行或自由执行。"
         if self.intent == "navigate" and not (self.navigated or self.dispatched or self.observed):
             return "本轮没有核实目标网页是否已打开。"
+        if self.play and not (self.observed or self.analyzed or self.dispatched):
+            return "这轮没有读取到可核实的游戏页面，我还没操作棋盘。"
+        if BOARD_CLAIM.search(text) and not self.verified_move:
+            if self.dispatched:
+                return "已向网页发送点击，当前没有核实目标棋子确实落下。"
+            return "这轮没有可核实的落子记录。"
+        if not self.dispatched and ACTION_CLAIM.search(text):
+            return "这轮没有可核实的点击记录，无法确认网页操作结果。"
         if not (self.dispatched or self.navigated) and (self.wants_click or COMPLETION.search(text)):
             if self.mode == "ask":
                 return "当前是禁止执行模式，没有点击。可以在输入栏切换到询问执行或自由执行。"
             return "这轮没有可核实的点击记录。请保持目标页面可见，再指定要点的入口。"
         if (self.dispatched or self.navigated) and not (self.observed or self.analyzed):
             return "已发送网页操作，还没有读取操作后的页面，无法确认结果。"
-        if self.dispatched and self.canvas and not self.analyzed and re.search(r"已落子|落子成功|棋子已", text):
-            return "已向网页发送点击，还需要新的棋盘截图才能确认是否落子。"
+        if not (self.observed or self.analyzed) and PAGE_CLAIM.search(text):
+            return "这轮没有取得当前页面的观察结果，暂时无法确认页面内容。"
         if SCREEN_CLAIM.search(text) and not self.analyzed:
             return "本轮没有分析当前网页的画面，无法确认画面内容。"
         return text

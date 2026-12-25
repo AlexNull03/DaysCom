@@ -74,6 +74,8 @@ node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --installer "C:\path\to\ISCC.exe"
 ```
 
+同版本修订可给构建、压缩、便携和安装版命令各加同一个 `--revision repair1`，生成独立文件名，应用版本保持 0.1.10。完整可见的标准 15×15 双人五子棋页面可在检测到有效落子后继续接力。详情见[修订规范](doc/0.1.10%20修订规范.md)。
+
 打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。
 
 ## 历史、第三方文件与私有数据

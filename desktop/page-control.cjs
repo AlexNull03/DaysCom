@@ -1,6 +1,7 @@
 const { randomUUID }=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
 const {pageTitle,interact,canvasHit,childCanvasHit,evaluate}=require('./page-document.cjs');
+const {boardAction}=require('./board-driver.cjs');
 const {BrowserSession,failure}=require('./browser-session.cjs');
 
 class PageControl {
@@ -65,6 +66,18 @@ class PageControl {
     return current;
   }
 
+  async observationCurrent(runId, approved, expected) {
+    const id=expected?.observation_id;
+    const observation=this.session.turns.get(runId)?.observation;
+    if (!id || observation?.id!==id || observation.humanInput!==this.session.humanInput) return false;
+    this.session.check(approved,{page:expected});
+    const wc=this.browser.view.webContents;
+    const unchanged=await evaluate(wc,interact,{action:'observation_current',observeId:id});
+    this.session.check(approved,{page:expected});
+    return unchanged===true && observation===this.session.turns.get(runId)?.observation &&
+      observation.humanInput===this.session.humanInput;
+  }
+
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
     if (this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
@@ -94,7 +107,7 @@ class PageControl {
     const command=args.action;
     if (signal?.aborted) throw failure('CANCELLED','操作已停止。');
     const pageAction=!command.startsWith('chrome_');
-    const writes=command!=='observe' && command!=='chrome_list';
+    const writes=!['observe','board_read','chrome_list'].includes(command);
     await this.session.wait(()=>this.browser.bounds || undefined,850,signal);
     const current=this.session.check(grant,{write:writes});
     if (!pageAction) {
@@ -102,7 +115,7 @@ class PageControl {
       this.activate(runId);
       return this.browser.chrome(args,()=>!signal?.aborted && !!this.session.check(grant,{write:true}));
     }
-    if (!['observe','scroll','click','click_at','canvas_click','visual_click','input','select','game_key'].includes(command)) {
+    if (!['observe','board_read','board_play','scroll','click','click_at','canvas_click','visual_click','input','select','game_key'].includes(command)) {
       throw failure('INVALID_ARGUMENT','未知网页操作。');
     }
     if (command==='observe' && !this.browser.tabs.get(this.browser.id)?.url && current.chrome) {
@@ -117,6 +130,11 @@ class PageControl {
       return this.session.check(grant,{page,write:writes});
     };
     const wc=this.browser.view.webContents;
+    if (command==='board_read' || command==='board_play') {
+      if (!grant.read && !grant.chrome) throw failure('PERMISSION_DENIED','请开启网页读取权限。');
+      if (command==='board_read' && !turn.board) await delay(140,undefined,{signal});
+      return boardAction(this,request,turn,page,wc,guard);
+    }
     if (['canvas_click','visual_click'].includes(command)) return this.clickVisual(wc,page,request,turn,guard);
     if (command!=='observe') {
       turn.frame=null;
@@ -134,6 +152,7 @@ class PageControl {
       return {action:command,key:args.value,verified:false};
     }
     const observeId=command==='observe'?randomUUID():turn.observation.id;
+    const humanInput=this.session.humanInput;
     const result=await evaluate(wc,interact,{...args,observeId});
     if (!result) throw failure('STALE_TARGET','网页已变化，未取得操作结果。');
     if (result.error) throw failure(result.code || 'STALE_TARGET',result.error);
@@ -154,7 +173,8 @@ class PageControl {
     }
     if (command==='observe') {
       guard();
-      turn.observation={sequence:page.sequence,id:observeId};
+      turn.observation={sequence:page.sequence,id:observeId,humanInput};
+      turn.observedInput=humanInput;
       this.lastRead=new Date().toISOString();
       this.browser.publish();
       return {...this.publicPage(),...result,observation_id:observeId,captured_at:this.lastRead};
@@ -185,12 +205,13 @@ class PageControl {
     this.activate(runId);
     const turn=this.session.turn(runId);
     turn.frame=null;
-    const start=turn.playedAt ?? this.session.humanInput;
+    const start=Math.max(turn.playedAt ?? turn.observedInput ?? this.session.humanInput,turn.consumedInput ?? -1);
     const input=await this.session.wait(()=>{
       this.session.check(grant,{page});
       if (this.session.humanInput>start) return this.session.humanInput;
     },seconds*1000,signal);
     if (input===undefined) return {status:'timeout'};
+    turn.consumedInput=input;
     await delay(160,undefined,{signal});
     this.session.check(grant,{page});
     return {status:'ready',event:'user_input',detail:'检测到网页内一次鼠标抬起。请重新观察确认局面。'};

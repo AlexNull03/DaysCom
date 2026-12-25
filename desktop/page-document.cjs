@@ -4,6 +4,13 @@
 
 // Runs in an isolated realm. Only the approved action and public element labels cross the boundary.
 function interact(request) {
+  const viewState = globalThis.__dayscomView;
+  const viewport = () => [innerWidth, innerHeight, scrollX, scrollY, devicePixelRatio].join(',');
+  if (request.action==='observation_current') {
+    if (viewState?.token!==request.observeId) return false;
+    if (viewState.observer.takeRecords().length) viewState.changed=true;
+    return !viewState.changed && viewState.viewport===viewport();
+  }
   const sensitive = /密码|验证码|登录|付款|支付|转账|删除|购买|pass(?:word|code|key)|credential|sign[ -]?in|log[ -]?in|one.time|checkout|purchase|payment|delete|transfer|confirm order/i;
   const privateField = 'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[autocomplete="username"]';
   const sensitiveContext = item => item.matches(privateField) ||
@@ -62,7 +69,7 @@ function interact(request) {
   const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
     .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item)) && !privateText.test(label(item)))
     .filter(item=>request.action!=='observe' || !request.value || label(item).toLowerCase().includes(request.value.toLowerCase()))
-    .slice(0,160);
+    .slice(0,64);
   const controls = nodes.map((item,index) => {
     const r=item.getBoundingClientRect();
     return {target:`${index+1}:${label(item)}`,...(ordinaryLink(item) && !label(item)?{hint:'无文字站内链接，按截图位置核对'}:{}),role:item.getAttribute('role') || item.tagName.toLowerCase(),
@@ -71,10 +78,17 @@ function interact(request) {
   });
   if (request.action === 'observe') {
     // Kept in the isolated world, never on a page-owned DOM node.
-    globalThis.__dayscomView={nodes:new Map(controls.map((item,i)=>[item.target,{node:nodes[i],signature:signature(nodes[i])}])),token:request.observeId};
+    viewState?.observer.disconnect();
+    const observation = {
+      nodes:new Map(controls.map((item,i)=>[item.target,{node:nodes[i],signature:signature(nodes[i])}])),
+      token:request.observeId, viewport:viewport(), changed:false,
+    };
+    observation.observer = new MutationObserver(() => { observation.changed=true; });
+    observation.observer.observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
+    globalThis.__dayscomView=observation;
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let text = '', examined = 0;
-    while (text.length < 3600 && walker.nextNode() && ++examined < 15000) {
+    while (text.length < (request.value ? 400 : 1800) && walker.nextNode() && ++examined < 15000) {
       const el = walker.currentNode.parentElement;
       if (el && !el.closest('script,style,form,input,textarea,select,[contenteditable]') && visible(el)) {
         const part=walker.currentNode.textContent.trim().slice(0,500);

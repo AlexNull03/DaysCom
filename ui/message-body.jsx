@@ -20,6 +20,7 @@ export function MessageBody({ row, conversation }) {
   const blocks = row.blocks?.some(item => item.kind === 'text')
     ? row.blocks : [...(row.blocks || []), ...(row.body ? [{kind:'text',text:row.body}] : [])];
   return blocks.map((item, index) => {
+    if (item.kind === 'move') return <p className="binding-label" key={'move-'+item.key}>{item.text}</p>;
     if (item.kind === 'proactive') return <small className="binding-label" key={index}>主动对话唤起</small>;
     if (item.kind === 'scene') return <small className="binding-label" key={index}>共享内容总结</small>;
     if (item.kind === 'evidence') return <div className="message-step" key={index}>

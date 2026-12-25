@@ -4,7 +4,7 @@ import re
 
 ARG_ENUMS={"action","format","source","kind","service"}
 ARG_VALUES={"seconds","start","end","start_ms","end_ms","marks","overwrite","pages","cursor","day","zone"}
-OUT_VALUES={"status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source",
+OUT_VALUES={"reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source",
             "hit","frame","requests","tokens","model_response_ms","observation_id","sequence","playerStatus","warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height"}
 ERROR_KEYS={"code","stage","retryable"}
 
@@ -58,7 +58,7 @@ def public_output(name, raw):
     if not isinstance(payload,dict):
         return {"ok":True,"count":len(payload)} if isinstance(payload,list) else {"ok":data.get("ok") is True}
     out={key:scalar(payload[key]) for key in OUT_VALUES if key in payload}
-    for key in ("controls","tabs","sources","entries","memory","activity","annotations"):
+    for key in ("controls","tabs","sources","entries","memory","activity","annotations","black","white"):
         if isinstance(payload.get(key),list):
             out[key+"_count"]=len(payload[key])
     if "text" in payload:
