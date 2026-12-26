@@ -190,6 +190,12 @@ const mock = createServer(async (req, res) => {
     event({content:outcome.data?.status==='ready'?'本机等待条件已到达 · '+prompt:'等待失败 '+JSON.stringify(outcome.error || outcome.data)});
     event({},'stop');end();return;
   }
+  if (prompt==='测试浮窗宽表格') {
+    const columns=Array.from({length:40},(_,i)=>'列 '+(i+1));
+    const line=cells=>'| '+cells.join(' | ')+' |';
+    event({content:[line(columns),line(columns.map(()=>'---')),line(columns.map(()=>'示例'))].join('\n')});
+    event({},'stop');end();return;
+  }
   if (prompt==='遮盖副本测试') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     if (calls.length<2) {
@@ -688,6 +694,36 @@ try {
   await page.mouse.move(grip2.x+mainBounds.x-currentFloat.x-36,grip2.y+grip2.height/2,{steps:8});
   await page.mouse.up();
   assert.ok((await page.locator('.video-chat').boundingBox()).x<mainBounds.x-8);
+  const videoFloat=page.getByRole('region',{name:'视频对话'});
+  const dragEdge=async (edge,delta)=>{
+    const handle=await videoFloat.locator('.edge-'+edge).boundingBox();
+    const x=handle.x+(edge==='e'?2:6);
+    const y=handle.y+handle.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+delta,y,{steps:6});
+    await page.mouse.up();
+  };
+  const checkVideoControls=async ()=>{
+    const clipped=await videoFloat.evaluate(node=>{
+      const bounds=node.getBoundingClientRect();
+      return [...node.querySelectorAll('header button,header select,form input,form button')].filter(element=>{
+        const rect=element.getBoundingClientRect();
+        return rect.left<bounds.left || rect.right>bounds.right || rect.bottom>bounds.bottom;
+      }).map(element=>element.getAttribute('aria-label'));
+    });
+    assert.deepEqual(clipped,[]);
+  };
+  await dragEdge('e',-220);
+  await page.waitForFunction(()=>document.querySelector('.video-chat').getBoundingClientRect().width===225);
+  await checkVideoControls();
+  await dragEdge('e',155);
+  const eastEdge=(await videoFloat.boundingBox()).x+(await videoFloat.boundingBox()).width;
+  await dragEdge('w',220);
+  await page.waitForFunction(()=>document.querySelector('.video-chat').getBoundingClientRect().width===225);
+  const narrowVideo=await videoFloat.boundingBox();
+  assert.ok(Math.abs(narrowVideo.x+narrowVideo.width-eastEdge)<=2);
+  await checkVideoControls();
   await get('最小化视频对话').click();
   await get('展开视频回复').click();
   await page.screenshot({ path: path.join(evidence, 'video-playback.png') });
@@ -858,7 +894,52 @@ try {
   await popup.getByRole('button',{name:'展开网页对话'}).waitFor();
   assert.equal(await popup.getByLabel('执行权限').count(),1);
   await popup.getByRole('button',{name:'展开网页对话'}).click();
-  await popup.getByRole('textbox', { name: '网页对话消息' }).fill('读取页面测试');
+  const popupDraft=popup.getByRole('textbox',{name:'网页对话消息'});
+  const popupSendButton=popup.getByRole('button',{name:'发送网页消息'});
+  await popupDraft.fill('测试浮窗宽表格');
+  await popupSendButton.click();
+  await popup.getByRole('table').waitFor();
+  const resizePopup=async (width,height,zoom)=>{
+    const [contentWidth,contentHeight]=await app.evaluate(({BrowserWindow},{id,width,height,zoom})=>{
+      const window=BrowserWindow.fromId(id);
+      window.webContents.setZoomFactor(zoom);
+      window.setSize(width,height);
+      return window.getContentSize();
+    },{id:popupId,width,height,zoom});
+    await popup.waitForFunction(([width,height,zoom])=>
+      Math.abs(innerWidth-width/zoom)<=2 && Math.abs(innerHeight-height/zoom)<=2,[contentWidth,contentHeight,zoom]);
+  };
+  const checkPopupControls=async ()=>{
+    const clipped=await popup.evaluate(()=>[...document.querySelectorAll('main header button,main select,main form textarea,main form button')]
+      .filter(element=>{
+        const rect=element.getBoundingClientRect();
+        return rect.width<=1 || rect.left<0 || rect.right>innerWidth+1 || rect.bottom>innerHeight+1;
+      }).map(element=>element.getAttribute('aria-label')));
+    assert.deepEqual(clipped,[]);
+  };
+  await popupDraft.fill('缩放时保留的草稿');
+  for (const zoom of [1,1.25,1.5,2]) {
+    for (const width of [475,340]) {
+      await resizePopup(width,265,zoom);
+      await checkPopupControls();
+      assert.equal(await popup.evaluate(()=>document.querySelector('.floating-chat').scrollWidth<=innerWidth+1),true);
+      assert.equal(await popup.getByRole('table').evaluate(node=>node.scrollWidth>node.clientWidth),true);
+    }
+  }
+  await popup.getByRole('button',{name:'收成一行'}).click();
+  await popup.getByRole('button',{name:'展开网页对话'}).waitFor();
+  await checkPopupControls();
+  const compactHeight=await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).getSize()[1],popupId);
+  await resizePopup(390,compactHeight,2);
+  await checkPopupControls();
+  await popup.getByRole('button',{name:'展开网页对话'}).click();
+  await popup.getByRole('button',{name:'收成一行'}).waitFor();
+  assert.equal(await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).getSize()[0],popupId),390);
+  assert.equal(await popupDraft.inputValue(),'缩放时保留的草稿');
+  await resizePopup(340,440,1);
+  await popup.screenshot({path:path.join(evidence,'floating-narrow.png')});
+  await resizePopup(540,440,1);
+  await popupDraft.fill('读取页面测试');
   await popup.getByRole('button', { name: '发送网页消息' }).click();
   await show('Agent 正在使用浏览器');
   await get('暂停 AI 使用').click();

@@ -29,7 +29,7 @@ let reader;
 let browser;
 let floatingChat;
 let floatingState;
-let expandedFloating;
+let expandedFloatingHeight;
 const mediaFiles = new Map();
 const activeMedia = new Set();
 const mediaErrors = new Set(['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED',
@@ -238,7 +238,7 @@ function updateFloatingChat(data) {
   if (!data) {
     if (floatingChat && !floatingChat.isDestroyed()) floatingChat.destroy();
     floatingChat = null;
-    expandedFloating = null;
+    expandedFloatingHeight = null;
     return;
   }
   if (!floatingChat || floatingChat.isDestroyed()) {
@@ -379,16 +379,19 @@ if (!app.requestSingleInstanceLock()) {
           event.senderFrame !== floatingChat.webContents.mainFrame || event.senderFrame.url !== trustedUrl + '?floating=1') return null;
       if (action === 'state') return floatingState;
       if (action==='compact') {
-        if (!expandedFloating) {
-          expandedFloating=floatingChat.getBounds();
-          floatingChat.setMinimumSize(340,85);
-          floatingChat.setSize(expandedFloating.width,90);
+        const [width,height]=floatingChat.getSize();
+        if (!expandedFloatingHeight) {
+          expandedFloatingHeight=height;
+          const frameHeight=height-floatingChat.getContentSize()[1];
+          const compactHeight=Math.max(90,frameHeight+Math.ceil(64*floatingChat.webContents.getZoomFactor()));
+          floatingChat.setMinimumSize(340,compactHeight);
+          floatingChat.setSize(width,compactHeight);
         } else {
           floatingChat.setMinimumSize(340,265);
-          floatingChat.setSize(expandedFloating.width,expandedFloating.height);
-          expandedFloating=null;
+          floatingChat.setSize(width,expandedFloatingHeight);
+          expandedFloatingHeight=null;
         }
-        return Boolean(expandedFloating);
+        return Boolean(expandedFloatingHeight);
       }
       if (action === 'evidence' && floatingState) return openEvidence(floatingState.conversationId,data);
       if (['draft','send','stop','main','close','online','mode'].includes(action) && floatingState) {
