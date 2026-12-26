@@ -1,31 +1,59 @@
 """Local, bounded co-play for a verified 15 by 15 board in the active tab."""
+import json
 import re
 
 from .tool_diagnostics import hint
 
 SIDES = ("black", "white")
 DIRECTIONS = ((1,0), (0,1), (1,1), (1,-1))
-ASK_PLAY = re.compile(r"五子棋|一起(?:玩|下)|陪我(?:玩|下)|你先下|轮到你|我下完|继续下|接着下")
-FOLLOW = re.compile(r"^(?:你|请你|那你|好[，, ]*)?(?:继续|接着来|重试|下一手|下吧|接着下|下一个|再试)(?:吧|啊|呀|哦|啦|叭|[。！!，, ])*$")
+GOMOKU = re.compile(r"五子棋|gomoku|five[ -]in[ -]a[ -]row",re.I)
+ASK_PLAY = re.compile(r"五子棋|一起(?:玩|下)|陪我(?:玩|下)|来下(?:棋|吧)|我们(?:两个|俩).{0,4}(?:下|玩)|你先下|轮到你|我下完|新一局|重新开局|继续下|接着下")
+FOLLOW = re.compile(r"^(?:你|请你|那你|好[，, ]*)?(?:继续|接着来|重试|下一手|下吧|接着下|下一个|再试|轮到你|(?:我)?(?:点|下|落子)完|(?:我)?(?:点|下)好了|关闭)(?:了|吧|啊|呀|哦|啦|叭|[。！!，, ])*$")
+CURRENT_BOARD = re.compile(r"(?:在|用)(?:我.{0,7})?(?:这个|当前|现在的)(?:界面|页面|网页|棋盘).{0,6}下|我们(?:两个|俩)下|继续.{0,4}下棋")
 CORRECT = re.compile(r"(?:没(?:有)?|未)(?:真的|实际)?(?:调用|使用|操作|下|点)|(?:调用|使用).{0,14}(?:工具|browser use).{0,8}(?:看|检查)",re.I)
 STOP = re.compile(r"不玩|先不|不要|停下|停止|别下|等一下|不要操作|不需要|怎么|为何|为什么|如何|规则|教程|复盘|分析一下")
 END_PLAY = re.compile(r"不玩|停下|停止|别下|不要(?:继续|操作|下)")
+NEW_GAME = re.compile(r"新一局|重新开局|重新开始下")
+BEFORE_CLICK = {"BOARD_CHANGED","INVALID_ARGUMENT","PERMISSION_DENIED","APPROVAL_EXPIRED",
+                "USER_TURN_REQUIRED","BROWSER_TARGET_BUSY","BROWSER_PAUSED"}
 
 
-def requested_play(text, prior):
+def requested_play(text, prior, *, active=False, title=""):
     if STOP.search(text):
         return False
-    recent = list(reversed(prior[-6:]))
-    if ASK_PLAY.search(text) and re.search(r"一起|陪我|对弈|对局|先下|继续下|接着下|轮到你|我下完|你下",text):
-        return True
-    if not FOLLOW.match(text.strip()):
+    recent = list(reversed(prior[-10:]))
+    if not (active or GOMOKU.search(title) or GOMOKU.search(text) or any(GOMOKU.search(item) for item in recent)):
         return False
+    if ASK_PLAY.search(text) and re.search(r"一起|陪我|对弈|对局|来下|先下|继续下|接着下|轮到你|我下完|你下|新一局|重新开局|我们两个下",text):
+        return True
+    if not (FOLLOW.fullmatch(text.strip()) or CURRENT_BOARD.search(text)):
+        return False
+    if active:
+        return True
     for item in recent:
-        if STOP.search(item):
+        if END_PLAY.search(item):
             break
-        if ASK_PLAY.search(item):
+        if ASK_PLAY.search(item) or CURRENT_BOARD.search(item):
             return True
     return False
+
+
+def load_board(storage, conversation):
+    row=storage.db.execute("SELECT state FROM browser_board_state WHERE conversation_id=?",(conversation,)).fetchone()
+    return json.loads(row["state"]) if row else None
+
+
+def clear_board(storage, conversation):
+    with storage.db as db:
+        db.execute("DELETE FROM browser_board_state WHERE conversation_id=?",(conversation,))
+
+
+def store_board(storage, conversation, board, side, pending=None):
+    state={key:board[key] for key in ("tab_id","document_id","black","white")}
+    state.update(side=side,pending=pending)
+    with storage.db as db:
+        db.execute("INSERT INTO browser_board_state VALUES(?,?) ON CONFLICT(conversation_id) "
+                   "DO UPDATE SET state=excluded.state",(conversation,json.dumps(state)))
 
 
 def coords(cell):
@@ -83,52 +111,66 @@ async def play_board(app, context, *, inspect_only=False):
         return previous+reason
 
     async def inspect():
-        reply=await action("board_read")
-        if not reply["ok"] and reply["error"]["code"]=="PAGE_LOADING":
-            reply=await action("board_read")
-        return reply
+        return await action("board_read")
 
     first=await inspect()
     if not first["ok"]:
         return report(hint(first["error"]["code"]))
     board=first["data"]
     if not board.get("available"):
-        return None
+        if inspect_only:
+            return None
+        if board.get("origin")=="https://gomoku.plyyard.com":
+            return "读不到同屏五子棋盘。请打开 Plyyard 的同屏棋盘（gomoku.plyyard.com/zh/board/）或切回原来的棋局。"
+        return "当前页没有可确认的 15×15 同屏棋盘。请打开双人棋盘或切回原局。"
     if inspect_only:
         return board_summary(board)
     if context.mode=="ask" or not context.web.get("chrome"):
         return board_summary(board)+"请开启 Browser Use 并选择询问执行或自由执行，才能让我落子。"
     request=context.browser_evidence.request
-    observed_page=(board["tab_id"],board["sequence"],context.web.get("chromeGeneration"))
-    previous=app.board_sessions.get(context.conversation)
-    if re.search("我(?:执黑|先下)|你执白", request):
-        side="white"
+    observed_page=(board["tab_id"],board["document_id"],board["sequence"])
+    previous=load_board(app.storage,context.conversation)
+    explicit_side=None
+    if re.search("我(?:执黑|先下)|你执白",request):
+        explicit_side="white"
     elif re.search("我执白|你执黑",request):
-        side="black"
-    elif previous and previous[0]==observed_page:
-        _,side,known=previous
-        if not all(set(known[color]).issubset(board[color]) for color in SIDES):
-            app.board_sessions.pop(context.conversation,None)
-            return "棋盘已重置或棋子发生变化。请重新指定谁先下。"
-    elif FOLLOW.match(request.strip()):
-        return "当前页面没有可续接的对局。请指定双方执色或谁先下。"
-    elif re.search("你先下",request) and (board["black"] or board["white"]):
+        explicit_side="black"
+    new_game=bool(NEW_GAME.search(request))
+    if new_game and (board["black"] or board["white"]):
+        return "当前棋盘还有棋子。请打开空棋盘再开始新一局。"
+    if previous and not new_game:
+        if (previous["tab_id"],previous["document_id"])!=observed_page[:2]:
+            return "前一局的页面已更换。请切回原标签，或在空棋盘上明确开始新一局。"
+        side=explicit_side or previous["side"]
+        if not all(set(previous[color]).issubset(board[color]) for color in SIDES):
+            return "当前棋盘缺少上一局已经核实的棋子。请恢复原局，或明确开始新一局。"
+        pending=previous["pending"]
+        if pending and pending not in board[previous["side"]]:
+            if not re.search("继续|重试|你下",request):
+                return "上一手没有完成核实，请确认棋盘上的落点后说「继续」。"
+    elif explicit_side:
+        side=explicit_side
+    elif board["black"] or board["white"]:
         return "当前棋盘已经开局。请指定我执黑还是执白。"
+    elif FOLLOW.fullmatch(request.strip()) and not new_game:
+        return "当前是空棋盘，未找到可续接的局面。请指定谁先下。"
     else:
-        side=board["next"]
+        side="black"
     correction=1
     while True:
-        if (board["tab_id"],board["sequence"])!=observed_page[:2]:
+        if (board["tab_id"],board["document_id"],board["sequence"])!=observed_page:
             return report("页面已经变化，接力已停止。")
-        app.board_sessions[context.conversation]=(observed_page,side,board)
+        store_board(app.storage,context.conversation,board,side)
         if finished(board):
-            app.board_sessions.pop(context.conversation,None)
             return report("棋盘上已出现连五或棋盘已满，接力结束。")
         if board["next"]==side:
             cell=choose_cell(board)
+            store_board(app.storage,context.conversation,board,side,pending=cell)
             step=await action("board_play",board["board_id"],cell)
             if not step["ok"]:
                 code=step["error"]["code"]
+                if code in BEFORE_CLICK:
+                    store_board(app.storage,context.conversation,board,side)
                 if code=="BOARD_CHANGED" and correction:
                     correction-=1
                     fresh=await inspect()
@@ -142,9 +184,8 @@ async def play_board(app, context, *, inspect_only=False):
             if not board.get("verified") or board.get("cell")!=cell:
                 return report("未能核实新棋子，已暂停接力。")
             moves.append(cell)
-            app.board_sessions[context.conversation]=(observed_page,side,board)
+            store_board(app.storage,context.conversation,board,side)
             if finished(board):
-                app.board_sessions.pop(context.conversation,None)
                 return report("棋盘上已出现连五或棋盘已满，接力结束。")
             if len(moves)>=4:
                 return report("本次接力已达到四手上限。")

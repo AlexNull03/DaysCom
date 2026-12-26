@@ -4,7 +4,7 @@ import re
 
 ARG_ENUMS={"action","format","source","kind","service"}
 ARG_VALUES={"seconds","start","end","start_ms","end_ms","marks","overwrite","pages","cursor","day","zone"}
-OUT_VALUES={"reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source",
+OUT_VALUES={"reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source","capture_ms","analysis_ms",
             "hit","frame","requests","tokens","model_response_ms","observation_id","sequence","playerStatus","warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height"}
 ERROR_KEYS={"code","stage","retryable"}
 

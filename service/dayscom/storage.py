@@ -102,6 +102,9 @@ class Storage:
                 db.execute("ALTER TABLE model ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
             db.execute("""CREATE TABLE IF NOT EXISTS model_purpose(
                 kind TEXT PRIMARY KEY, model_id TEXT NOT NULL REFERENCES model ON DELETE CASCADE)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS browser_board_state(
+                conversation_id TEXT PRIMARY KEY REFERENCES conversation ON DELETE CASCADE,
+                state TEXT NOT NULL)""")
             db.execute("UPDATE run SET status='interrupted' WHERE status IN ('running','waiting_approval')")
             db.execute("UPDATE message SET status='interrupted' WHERE status='streaming'")
             db.commit()

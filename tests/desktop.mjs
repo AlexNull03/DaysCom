@@ -221,9 +221,12 @@ const mock = createServer(async (req, res) => {
     if (!calls.length) {
       assert.equal(payload.tool_choice?.function?.name,'browser_action');
       event({tool_calls:[{index:0,id:'open-site',type:'function',function:{name:'browser_action',
-        arguments:JSON.stringify({action:'chrome_address',target:'',value:new URL('/switch-a',base).href})}}]});
+        arguments:JSON.stringify({action:'open_observe',target:'',value:new URL('/switch-a',base).href})}}]});
       event({},'tool_calls');end();return;
     }
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].data?.title,'同名页面');
+    assert.ok(calls[0].data?.observation_id);
     event({content:'已打开测试网站。接下来想点开什么？'});event({},'stop');end();return;
   }
   if (prompt==='询问滚动') {
@@ -1071,6 +1074,16 @@ try {
   assert.equal(await moves.textContent(),'7');
   await popup.getByRole('button',{name:'停止网页对话回复'}).click();
   await popup.getByText(/等待你操作网页/).waitFor({state:'hidden'});
+  await popup.getByText(/本轮已停止/).waitFor();
+  // A tab switch changes the browser generation without replacing the game document.
+  await page.locator('.web-tab button[title="同名页面"]').first().click();
+  await page.locator('.web-tab button[title="五子棋双人测试"]').click();
+  const box=await board.locator('canvas').boundingBox();
+  await board.mouse.click(box.x+box.width*(22+4*29)/450,box.y+box.height*(22+29)/450);
+  await waitCount(8);
+  await popupSend('我点完啦');
+  await waitCount(9);
+  await popup.getByText(/棋盘上已出现连五/).waitFor({timeout:5000});
   assert.equal(recorded.length,count);
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);

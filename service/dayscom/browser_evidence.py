@@ -1,17 +1,19 @@
 """Current-turn browser evidence from the host and registered tools."""
 import re
 import json
+from agents.agent import ToolsToFinalOutputResult
 from time import monotonic
 from dataclasses import dataclass
 
 from .tool_diagnostics import hint
+from .tool_records import safe_text
 
 CLICK = {"click", "click_at", "visual_click", "canvas_click"}
 RECOVERABLE = {"VISUAL_TARGET_MISS", "VISUAL_TARGET_STALE", "PAGE_LOADING", "EMPTY_RESPONSE", "INVALID_ARGUMENT"}
 STOP_RETRY = {"PERMISSION_DENIED","APPROVAL_REQUIRED","APPROVAL_EXPIRED","STALE_TARGET","CANCELLED",
               "USER_TURN_REQUIRED","BROWSER_NOT_VISIBLE","BROWSER_PAUSED","RESULT_UNKNOWN","MOVE_UNCONFIRMED",
-              "TOOL_FAILED","PAGE_LOAD_FAILED","RESOURCE_LIMIT"}
-NAV = {"chrome_address", "chrome_new", "chrome_switch", "chrome_back", "chrome_forward", "chrome_refresh"}
+              "TOOL_FAILED","PAGE_LOAD_FAILED","NAVIGATION_UNCONFIRMED","RESOURCE_LIMIT"}
+NAV = {"open_observe", "chrome_address", "chrome_new", "chrome_switch", "chrome_back", "chrome_forward", "chrome_refresh"}
 STOP = re.compile(r"^(?:不要|别|不用|无需|先不|停止|暂停|怎么|如何|为什么)")
 CLICK_REQUEST = re.compile(r"(?:点击|点一下|点开|点进|落子|下一手)")
 OPEN_REQUEST = re.compile(r"^(?:请你?|帮我|给我|麻烦你?|算了[，, ]*)*\s*(?:打开|进入|访问|切到|切换到|改成)")
@@ -31,10 +33,14 @@ BOARD_CLAIM = re.compile(r"(?:落子成功|已落子|走了|我下的是|棋子�
 def browser_history(history):
     """Keep the user's dialogue. Past web replies cannot certify current page state."""
     messages=[]
-    for row in history:
+    for row in history[-48:]:
         if row["role"]=="assistant" and row.get("config"):
             try:
-                if json.loads(row["config"]).get("web"):
+                config=json.loads(row["config"])
+                if config.get("web"):
+                    note=config.get("verified_web")
+                    if isinstance(note,str) and note:
+                        messages.append({"role":"assistant","content":"此前网页工具记录（历史资料） "+note[:250]})
                     continue
             except (ValueError,AttributeError):
                 continue
@@ -61,6 +67,42 @@ class BrowserEvidence:
     retry_blocked: bool = False
     verified_move: bool = False
     browser_record: bool = False
+    last_stall: tuple | None = None
+    stalls: int = 0
+    stop_reason: str = ""
+    last_tool_code: str = ""
+
+    def historical_note(self):
+        if not self.latest or not self.observed:
+            return ""
+        title=self.latest.get("title") or self.latest.get("origin")
+        if not title:
+            return ""
+        return "当时读取了 "+safe_text(title,120)+"。网页状态需重新读取。"
+
+    def track_progress(self, operation, args, code, payload):
+        action=args.get("action") or operation
+        self.last_tool_code=code
+        if code=="RESULT_UNKNOWN":
+            self.stop_reason=hint(code)
+        if code=="VISION_TIMEOUT":
+            self.stop_reason=hint(code)
+        if code=="IMAGE_UNCHANGED" or payload.get("reused") or code in RECOVERABLE:
+            signature=(action,args.get("target"),args.get("value"),code)
+            self.stalls=self.stalls+1 if self.last_stall==signature else 1
+            self.last_stall=signature
+            if self.stalls>=3:
+                self.stop_reason="网页步骤连续返回相同结果，已停止重复操作。"
+        else:
+            self.last_stall=None
+            self.stalls=0
+
+    def interrupted(self, reason):
+        if self.verified_move:
+            return reason+"。已核实的落点仍留在棋盘和工具记录中。"
+        if self.dispatched or self.navigated:
+            return reason+"。已发出的网页操作保留，请核对当前标签。"
+        return reason+"。"+(hint(self.last_tool_code) if self.last_tool_code not in ("","OK") else "")
 
     @property
     def intent(self):
@@ -86,6 +128,7 @@ class BrowserEvidence:
         web_capture = operation=="scene_capture" and args.get("source")=="browser"
         if operation=="browser" or web_capture:
             self.browser_record=True
+            self.track_progress(operation,args,code,payload)
             if code in RECOVERABLE:
                 self.recovery=code
             elif code in STOP_RETRY:
@@ -108,7 +151,10 @@ class BrowserEvidence:
         if operation != "browser":
             return
         action = args["action"]
-        if action == "observe":
+        if action=="open_observe" and code=="OK":
+            self.navigated=True
+            self.last_error=""
+        if action in ("observe","open_observe") and (action=="observe" or code=="OK"):
             if code!="OK":
                 self.observation=None
                 self.observed=False
@@ -144,6 +190,8 @@ class BrowserEvidence:
             self.last_observe = None
 
     def answer(self, text):
+        if self.stop_reason:
+            return self.stop_reason
         if self.last_error:
             sent = "先前已发送点击，但最后一次点击未完成。" if self.dispatched else "这轮网页操作没有完成。"
             return sent + hint(self.last_error)
@@ -178,3 +226,9 @@ class BrowserEvidence:
         if SCREEN_CLAIM.search(text) and not self.analyzed:
             return "本轮没有分析当前网页的画面，无法确认画面内容。"
         return text
+
+
+def stop_browser_loop(wrapper, _results):
+    evidence=wrapper.context.browser_evidence
+    reason=evidence.stop_reason if evidence else ""
+    return ToolsToFinalOutputResult(bool(reason),reason or None)

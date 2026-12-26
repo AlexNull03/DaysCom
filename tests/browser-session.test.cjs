@@ -11,7 +11,7 @@ function fixture() {
   return {browser,control,session:new BrowserSession(control),current};
 }
 
-test('browser session separates current target, permission, pause and visibility',()=>{
+test('browser session checks current target, permission and pause independently of visibility',()=>{
   const {browser,control,session,current}=fixture();
   const grant={...current}, page={tab_id:'tab-1',sequence:4};
   assert.equal(session.check(grant,{page}),current);
@@ -26,7 +26,7 @@ test('browser session separates current target, permission, pause and visibility
   assert.throws(()=>session.check(current),{code:'BROWSER_PAUSED'});
   control.state='running';
   browser.bounds=null;
-  assert.throws(()=>session.check(current),{code:'BROWSER_NOT_VISIBLE'});
+  assert.equal(session.check(current),current);
 });
 
 test('local waits are event driven and clean up after receipt, timeout or cancel',async()=>{

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
-from dayscom.board_play import choose_cell, requested_play
+from dayscom.board_play import choose_cell, requested_play, store_board, load_board
 from dayscom.browser_evidence import BrowserEvidence, browser_history
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
@@ -43,6 +43,20 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         evidence.record("browser", {"action":"observe"}, "OK", {"tab_id":"a"})
         self.assertIn("没有核实", evidence.answer("黑棋已落子 H7"))
 
+    def test_browser_stops_duplicate_observations_and_keeps_partial_progress(self):
+        evidence=BrowserEvidence("核查网页","free")
+        selection={"action":"observe","target":"","value":""}
+        evidence.record("browser",selection,"OK",{"tab_id":"tab","title":"页面"})
+        for _ in range(3):
+            evidence.record("browser",selection,"OK",{"reused":True})
+        self.assertIn("已停止重复操作",evidence.answer("继续读取"))
+        evidence=BrowserEvidence("点击入口","free")
+        evidence.record("browser",{"action":"click"},"OK")
+        self.assertIn("已发出的网页操作保留",evidence.interrupted("本轮已停止"))
+        evidence.record("browser",{"action":"visual_click"},"RESULT_UNKNOWN")
+        self.assertTrue(evidence.stop_reason)
+        self.assertTrue(evidence.retry_blocked)
+
     def test_browser_recovery_distinguishes_rejection_from_possible_input(self):
         evidence = BrowserEvidence("请点击入口", "free")
         evidence.record("browser", {"action":"click_at"}, "INVALID_ARGUMENT")
@@ -61,6 +75,37 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choose_cell({"black":[], "white":[], "next":"black"}), "H8")
         board={"black":["A1","B1","C1","D1"], "white":["A4","B4","C4","D4"], "next":"black"}
         self.assertEqual(choose_cell(board), "E1")
+
+    def test_board_session_store_is_per_conversation_and_can_reopen(self):
+        board={"tab_id":"tab", "document_id":"document", "black":["H8"], "white":["I9"]}
+        store_board(self.app.storage,self.cid,board,"black",pending="H7")
+        expected={**board,"side":"black","pending":"H7"}
+        profile=self.app.storage.current
+        self.app.storage.activate(profile)
+        self.addCleanup(self.app.storage.db.close)
+        self.assertEqual(load_board(self.app.storage,self.cid),expected)
+        self.assertIsNone(load_board(self.app.storage,self.app.conversation_new({})["id"]))
+        self.assertTrue(requested_play("我点完啦",[],active=True))
+        self.assertTrue(requested_play("就在我打开的这个界面下",["找一个我们两个可以下五子棋的网站"]))
+        self.assertFalse(requested_play("陪我一起玩数独",[],title="数独"))
+
+    async def test_identical_browser_pixels_reuse_only_the_same_question(self):
+        media={"model":"fixture"}
+        page={"tab_id":"test","sequence":1}
+        context=SimpleNamespace(run_id="browser")
+        with patch.object(self.app,"extensions_media",new_callable=AsyncMock) as analyze:
+            analyze.return_value={"text":"看到了按钮"}
+            one=await self.app.tools.analyze_browser_image(context,media,page,"pixels","按钮在哪里")
+            self.assertIn("analysis_ms",one)
+            two=await self.app.tools.analyze_browser_image(context,media,page,"pixels","按钮在哪里")
+            self.assertEqual(two["analysis_ms"],0)
+            self.assertTrue(two["reused"])
+            await self.app.tools.analyze_browser_image(context,media,page,"pixels","标题是什么")
+            with self.assertRaises(Failure) as error:
+                await self.app.tools.analyze_browser_image(context,media,page,"pixels","背景是什么")
+            self.assertEqual(error.exception.code,"IMAGE_UNCHANGED")
+            await self.app.tools.analyze_browser_image(context,media,{**page,"sequence":2},"pixels","背景是什么")
+            self.assertEqual(analyze.await_count,3)
 
     def test_pdf_page_bounds_and_order(self):
         source=self.root/'source.pdf'
@@ -84,7 +129,7 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         for value in ('','a\ufffd\ufffd','(cid:15)(cid:89)','\ue121\ue122'):
             self.assertTrue(suspect_text(value))
         self.assertFalse(suspect_text('决策树：分类规则 abc 概率 32%。'))
-        self.assertEqual(self.app.advanced(),{'browser_turns':120})
+        self.assertEqual(self.app.advanced(),{'browser_turns':12})
         self.app.advanced_save({'browser_turns':2000})
         self.assertEqual(self.app.advanced(),{'browser_turns':2000})
         for value in (2001, 7, True, '14'):

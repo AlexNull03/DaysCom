@@ -75,8 +75,8 @@ DEFINITIONS = (
         "value":{"type":"integer","description":"视频填写要到达的毫秒数，浏览器和阅读填 0。"},
         "seconds":{"type":"integer","description":"1 到 45 秒，单轮最多三次。"},
     }),
-    Definition("browser_action", "先 observe，value 填控件关键词筛选或留空。board_read 查看完整的 15 路五子棋盘。board_play 仅供已授权的本机接力流程，target 为新棋盘编号，value 为交叉点。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
-        "action": {"type":"string", "enum":["observe", "board_read", "board_play", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
+    Definition("browser_action", "已知网址用 open_observe，导航并返回同一标签的观察。操作当前页先 observe，value 填控件关键词筛选或留空。board_read 查看完整的 15 路五子棋盘。board_play 仅供已授权的本机接力流程，target 为新棋盘编号，value 为交叉点。图片说明也是链接名。普通链接或按钮优先 click，target 原样复制。切页后重新 observe。无文字入口、棋盘用 scene_capture(browser,png,-1,-1,问题) 请图片模型定位后 visual_click。一次截图一次点击。点击仅代表已发送，必须再次观察或截图核对。PAGE_LOADING 等待；VISUAL_TARGET_MISS 换用链接，过期则重截图。禁止执行模式只可查看。", "browser", {
+        "action": {"type":"string", "enum":["observe", "open_observe", "board_read", "board_play", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
         "target": {"type":"string", "description":"DOM 控件标识；标签 ID；visual_click 或兼容的 canvas_click 填本轮视觉结果 vision.id；无目标留空"},
@@ -293,6 +293,7 @@ class ToolExecution:
         self.service = service
         self.pending = {}
         self.browser_image_calls = {}
+        self.browser_analyses = {}
         self.lock = asyncio.Lock()
 
     async def authorize(self, context, trace, title, details, *, changes=False):
@@ -359,7 +360,8 @@ class ToolExecution:
             raise Failure("MEDIA_TIMEOUT","本机准备素材超时。请尝试缩短选区或读取当前帧。",retryable=True,stage="prepare") from None
         if not reply.get("data"):
             code=reply.get("code")
-            if code not in ("RESOURCE_LIMIT","MEDIA_RANGE_MISMATCH","MEDIA_REVOKED","MEDIA_CHANGED","MEDIA_BUSY","PERMISSION_DENIED","STALE_TARGET","PAGE_LOADING"):
+            if code not in ("RESOURCE_LIMIT","MEDIA_RANGE_MISMATCH","MEDIA_REVOKED","MEDIA_CHANGED","MEDIA_BUSY",
+                            "PERMISSION_DENIED","STALE_TARGET","VISUAL_TARGET_STALE","PAGE_LOADING","BROWSER_PAUSED","CANCELLED","MEDIA_UNAVAILABLE"):
                 code="MEDIA_UNAVAILABLE"
             raise Failure(code,reply.get("error") or "素材准备失败。检查挂载和请求范围。",
                           retryable=code in ("MEDIA_BUSY","MEDIA_UNAVAILABLE"),stage="prepare")
@@ -627,8 +629,6 @@ class ToolExecution:
             details["external"]=target[1]["base_url"]
             if fmt=="png":
                 details["query"]+="\n会向该模型发送原图。"
-        if source=="browser" and target and fmt=="png" and self.browser_image_calls.get(context.run_id,0)>=4:
-            raise Failure("RESOURCE_LIMIT","本轮已达到网页图片分析上限，请从最新局面继续。")
         await self.authorize(context,trace,"提取并理解素材" if target else "提取本地素材",details)
         def check():
             if not self.service.tool_run_active(context.run_id) or context.epoch!=self.service.epoch or (
@@ -638,12 +638,6 @@ class ToolExecution:
             if target and self.service.resolve_purpose(kind)!=target:
                 raise Failure("STALE_TARGET","专项模型已经更换。")
         check()
-        if source=="browser" and context.browser_evidence:
-            state=context.browser_evidence
-            if (state.dispatched or state.navigated) and not state.observed:
-                fresh=await self.service.page_tool(context,"browser",{"action":"observe","target":"","value":""})
-                if not fresh["ok"]:
-                    raise Failure(fresh["error"]["code"],fresh["error"]["message"],stage="browser")
         pending=asyncio.get_running_loop().create_future()
         self.service.media_requests[trace]=pending
         try:
@@ -666,6 +660,7 @@ class ToolExecution:
             output={"range":label,"preview":bool(artifact.get("evidence"))}
             if page:
                 output["page"]=page
+                output["capture_ms"]=artifact.get("capture_ms")
             if artifact.get("preview_warning"):
                 output["warning"]=artifact["preview_warning"]
             if fmt=="png" and artifact.get("evidence"):
@@ -676,10 +671,12 @@ class ToolExecution:
                 request=question+"\n范围："+label
                 if visual:
                     request+=f"\n原图 {visual['width']}×{visual['height']} 像素。从左上角起区分详情页入口、菜单和真实棋盘，报告指定目标中心的 x,y；不确定就说明，不猜坐标。"
+                media={"kind":kind,"model":model["id"],"endpoint":provider["base_url"],
+                       "path":artifact["path"],"question":request[:3500]}
                 if page and fmt=="png":
-                    self.browser_image_calls[context.run_id]=self.browser_image_calls.get(context.run_id,0)+1
-                output.update(await self.service.extensions_media({"kind":kind,"model":model["id"],
-                    "endpoint":provider["base_url"],"path":artifact["path"],"question":request[:3500]}))
+                    output.update(await self.analyze_browser_image(context,media,page,artifact.get("digest"),question))
+                else:
+                    output.update(await self.service.extensions_media(media))
                 check()
                 if page:
                     await self.browser_checkpoint(context,expected=page,accept_image=visual["id"] if visual else None)
@@ -689,6 +686,29 @@ class ToolExecution:
         finally:
             self.service.media_requests.pop(trace,None)
             self.service.emit("media.release",trace=trace)
+
+    async def analyze_browser_image(self, context, media, page, digest, question):
+        # A fresh local capture is authoritative. Only a matching image and question
+        # may reuse the answer, and it never reuses the old click permission.
+        key=(page["tab_id"],page["sequence"],digest,media["model"]," ".join(question.split()))
+        cache=self.browser_analyses.setdefault(context.run_id,{})
+        if digest and key in cache:
+            return {**cache[key],"analysis_ms":0,"reused":True}
+        calls=self.browser_image_calls.get(context.run_id,0)
+        if calls>=4:
+            raise Failure("RESOURCE_LIMIT","本轮网页图片分析已达上限。当前截图已保存。",stage="analysis")
+        if digest and sum(previous[:4]==key[:4] for previous in cache)>=2:
+            raise Failure("IMAGE_UNCHANGED","同一画面已分析两次，请沿用已有结果或等待页面变化。",stage="analysis")
+        self.browser_image_calls[context.run_id]=calls+1
+        started=monotonic()
+        try:
+            async with asyncio.timeout(35):
+                result=await self.service.extensions_media(media)
+        except TimeoutError:
+            raise Failure("VISION_TIMEOUT","网页截图已保存，图片模型在 35 秒内未返回。",stage="analysis") from None
+        if digest:
+            cache[key]=result
+        return {**result,"analysis_ms":round((monotonic()-started)*1000)}
 
     async def file(self, context, definition, args, trace):
         operation = definition.operation
@@ -814,7 +834,7 @@ class ToolExecution:
             response = await asyncio.wait_for(future, 120)
             if not response.get("data"):
                 code=response.get("code")
-                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","USER_TURN_REQUIRED","BOARD_CHANGED","MOVE_UNCONFIRMED","RESULT_UNKNOWN","RESOURCE_LIMIT","CANCELLED"):
+                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","BROWSER_TARGET_BUSY","MEDIA_UNAVAILABLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","USER_TURN_REQUIRED","BOARD_CHANGED","MOVE_UNCONFIRMED","RESULT_UNKNOWN","NAVIGATION_UNCONFIRMED","RESOURCE_LIMIT","CANCELLED"):
                     code="STALE_TARGET"
                 raise Failure(code,response.get("reason") or "网页、权限或目标发生变化。",
                               retryable=code in ("PAGE_LOADING","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","BOARD_CHANGED"),stage="browser")

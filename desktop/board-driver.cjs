@@ -4,9 +4,11 @@ const {nativeImage}=require('electron');
 const {evaluate,canvasHit}=require('./page-document.cjs');
 const {failure}=require('./browser-session.cjs');
 const {readGrid}=require('./board-grid.cjs');
+const {captureViewport}=require('./browser-target.cjs');
 
 function boardRect() {
   const gameLabel = /五子棋|gomoku|five[ -]in[ -]a[ -]row/i;
+  if (location.hostname==='gomoku.plyyard.com' && !/^[/](?:zh[/])?board(?:[/]|$)/.test(location.pathname)) return null;
   if (document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')) return null;
   const found=new Map();
   for (const node of document.querySelectorAll('canvas')) {
@@ -30,9 +32,7 @@ async function scan(wc,guard,signal) {
     guard();
     const rect=await evaluate(wc,boardRect);
     if (!rect) return null;
-    let png;
-    try { png=(await wc.capturePage()).toPNG(); } catch { /* A new view may still be painting. */ }
-    guard();
+    const png=(await captureViewport(wc,guard,signal)).toPNG();
     if (png?.length>=24 && png.length<=16*1024*1024) {
       const width=png.readUInt32BE(16),height=png.readUInt32BE(20);
       if (width*height>18000000) throw failure('RESOURCE_LIMIT','当前网页尺寸超出棋盘识别范围。');

@@ -35,7 +35,7 @@ app.whenReady().then(async () => {
     browser.session.webRequest.onBeforeRequest((info, done) => {
       const url = new URL(info.url);
       const allowed = ['4399.com', '5054399.com'].some(d => url.hostname===d || url.hostname.endsWith('.'+d));
-      done({cancel: !allowed || info.resourceType==='media' ||
+      done({cancel: !allowed || info.resourceType==='media' || /[.](?:mp3|wav|ogg|aac|m4a|mp4|webm|flac|swf)$/i.test(url.pathname) ||
         (info.resourceType==='mainFrame' && !['/flash/4406.htm','/flash/4406_3.htm'].includes(url.pathname))});
     });
     const control = browser.control;

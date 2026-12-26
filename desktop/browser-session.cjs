@@ -1,6 +1,7 @@
 const {EventEmitter}=require('node:events');
 const {performance}=require('node:perf_hooks');
 
+
 function failure(code,message) {
   return Object.assign(new Error(message),{code});
 }
@@ -36,12 +37,12 @@ class BrowserSession {
 
   input(contents, event) {
     if (event.type!=='mouseUp' || event.button!=='left' || this.dispatching ||
-        performance.now()<(this.ignoreInputUntil ?? 0) || !this.control.foreground() || contents!==this.control.browser.view?.webContents) return;
+        !this.control.foreground() || contents!==this.control.browser.view?.webContents) return;
     this.humanInput++;
     this.changed();
   }
 
-  check(approved, {page,write=false,visible=true,interaction=true}={}) {
+  check(approved, {page,write=false,interaction=true}={}) {
     const control=this.control, browser=control.browser, current=control.grant();
     if (this.control.state==='paused') throw failure('BROWSER_PAUSED','网页操作已暂停。');
     if (!current || browser.disposed || approved.chromeGeneration!==current.chromeGeneration ||
@@ -51,9 +52,6 @@ class BrowserSession {
     }
     if (page && (current.id!==page.tab_id || current.generation!==page.sequence)) {
       throw failure('STALE_TARGET','活动标签或文档已变化，请重新观察。');
-    }
-    if (visible && (!browser.bounds || !browser.window.isVisible() || browser.window.isMinimized())) {
-      throw failure('BROWSER_NOT_VISIBLE','请显示 DaysCom 浏览器并关闭遮挡它的面板。');
     }
     return current;
   }
@@ -80,14 +78,7 @@ class BrowserSession {
     }
   }
 
-  dispatch(contents, point) {
-    this.dispatching=true;
-    this.ignoreInputUntil=performance.now()+120;
-    try {
-      contents.sendInputEvent({type:'mouseDown',...point});
-      contents.sendInputEvent({type:'mouseUp',...point});
-    } finally { this.dispatching=false; }
-  }
+
 }
 
 module.exports={BrowserSession,failure};

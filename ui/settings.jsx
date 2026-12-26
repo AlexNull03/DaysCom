@@ -30,7 +30,7 @@ export default function Settings({ state, call, refresh, close, initial, focusPu
 }
 
 function Advanced({state,call,refresh}) {
-  const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 120);
+  const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 12);
   const [problem,fail]=useState(''),[saved,setSaved]=useState(false);
   return <form className="settings-fields" onSubmit={async e=>{
     e.preventDefault(); fail('');setSaved(false);

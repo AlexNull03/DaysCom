@@ -3,6 +3,7 @@ const {setTimeout:delay}=require('node:timers/promises');
 const {pageTitle,interact,canvasHit,childCanvasHit,evaluate}=require('./page-document.cjs');
 const {boardAction}=require('./board-driver.cjs');
 const {BrowserSession,failure}=require('./browser-session.cjs');
+const {captureViewport,clickTarget}=require('./browser-target.cjs');
 
 class PageControl {
   constructor(browser) {
@@ -54,14 +55,14 @@ class PageControl {
   publicPage() {
     const tab=this.browser.tabs.get(this.browser.id);
     const wc=tab?.view.webContents;
-    return {tab_id:tab?.id ?? null, sequence:this.generation,
+    return {tab_id:tab?.id ?? null, sequence:this.generation, document_id:tab?.documentId ?? null,
       title:wc && !tab.error ? pageTitle(wc.getTitle()) : '',
       origin:tab?.url ? new URL(tab.url).origin : null,
       loading:!!(wc && !tab.ready && wc.isLoadingMainFrame()), blank:!tab?.url, failed:!!tab?.error};
   }
 
   validate(approved, expected) {
-    const current=this.session.check(approved,{page:expected,visible:false,interaction:!!expected});
+    const current=this.session.check(approved,{page:expected,interaction:!!expected});
     if (expected && !current.read) throw failure('PERMISSION_DENIED','当前页面不可读取。');
     return current;
   }
@@ -71,7 +72,7 @@ class PageControl {
     const observation=this.session.turns.get(runId)?.observation;
     if (!id || observation?.id!==id || observation.humanInput!==this.session.humanInput) return false;
     this.session.check(approved,{page:expected});
-    const wc=this.browser.view.webContents;
+    const wc=this.browser.tabs.get(this.browser.id).view.webContents;
     const unchanged=await evaluate(wc,interact,{action:'observation_current',observeId:id});
     this.session.check(approved,{page:expected});
     return unchanged===true && observation===this.session.turns.get(runId)?.observation &&
@@ -108,8 +109,19 @@ class PageControl {
     if (signal?.aborted) throw failure('CANCELLED','操作已停止。');
     const pageAction=!command.startsWith('chrome_');
     const writes=!['observe','board_read','chrome_list'].includes(command);
-    await this.session.wait(()=>this.browser.bounds || undefined,850,signal);
     const current=this.session.check(grant,{write:writes});
+    if (command==='open_observe') {
+      this.activate(runId);
+      const tabId=current.id;
+      await this.browser.chrome({...args,action:'chrome_address'},
+        ()=>!signal?.aborted && !!this.session.check(grant,{write:true}));
+      try {
+        return await this.run({...request,requiredTab:tabId,args:{action:'observe',target:'',value:''}});
+      } catch (error) {
+        if (signal?.aborted || error.code==='CANCELLED') throw error;
+        throw failure('NAVIGATION_UNCONFIRMED','已发出导航，未能确认同一标签的页面内容。');
+      }
+    }
     if (!pageAction) {
       if (!grant.chrome || !current.chrome) throw failure('PERMISSION_DENIED','Browser Use 未启用。');
       this.activate(runId);
@@ -123,13 +135,16 @@ class PageControl {
         observation_id:randomUUID(),captured_at:new Date().toISOString()};
     }
     const page=await this.readyPage(grant,signal);
+    if (request.requiredTab && page.tab_id!==request.requiredTab) {
+      throw failure('STALE_TARGET','打开网页后活动标签发生变化。');
+    }
     const turn=this.session.turn(runId);
     this.activate(runId);
     const guard=()=>{
       if (signal?.aborted || this.runId!==runId) throw failure('CANCELLED','操作已停止。');
       return this.session.check(grant,{page,write:writes});
     };
-    const wc=this.browser.view.webContents;
+    const wc=this.browser.tabs.get(this.browser.id).view.webContents;
     if (command==='board_read' || command==='board_play') {
       if (!grant.read && !grant.chrome) throw failure('PERMISSION_DENIED','请开启网页读取权限。');
       if (command==='board_read' && !turn.board) await delay(140,undefined,{signal});
@@ -185,16 +200,16 @@ class PageControl {
   activate(runId) {
     if (this.runId===runId) return;
     this.runId=runId;
+    this.startedAt=performance.now();
     this.browser.publish();
   }
 
   async readyPage(grant,signal) {
     const page=await this.session.wait(()=>{
-      const current=this.session.check(grant,{visible:false});
+      const current=this.session.check(grant);
       const tab=this.browser.tabs.get(current.id);
       if (tab?.error) throw failure('PAGE_LOAD_FAILED','网页加载失败，请检查标签页。');
-      if (current.read && tab?.ready && this.browser.view?.webContents===tab.view.webContents &&
-          tab.view.webContents.getURL()===tab.url) return this.publicPage();
+      if (current.read && tab?.ready && tab.view.webContents.getURL()===tab.url) return this.publicPage();
     },8000,signal);
     if (!page) throw failure('PAGE_LOADING','活动标签尚未达到可观察状态，请检查是否仍在加载。');
     return page;
@@ -221,24 +236,20 @@ class PageControl {
     if (canvas && turn?.playedAt===this.session.humanInput) {
       throw failure('USER_TURN_REQUIRED','本轮已点击画布一次。等用户下一次操作并重新观察后再接手。');
     }
-    if (!this.foreground()) throw failure('BROWSER_NOT_VISIBLE','DaysCom 当前未激活，未发送点击。');
-    if (!this.browser.window.isFocused()) {
-      this.browser.window.focus();
-      for (let attempt=0;attempt<6 && !this.browser.window.isFocused();attempt++) {
-        if (!this.foreground()) break;
-        await delay(20);
-      }
-    }
-    guard();
-    if (!this.browser.window.isFocused()) throw failure('BROWSER_NOT_VISIBLE','DaysCom 未获得网页输入焦点。');
-    wc.focus();
     if (beforeSend) await beforeSend();
     guard();
-    if (!this.browser.window.isFocused()) throw failure('BROWSER_NOT_VISIBLE','网页输入焦点已改变。');
-    const zoom=wc.getZoomFactor();
-    const at={x:Math.round(point.x*zoom),y:Math.round(point.y*zoom),button:'left',clickCount:1};
-    this.session.dispatch(wc,at);
-    if (canvas && turn) turn.playedAt=this.session.humanInput;
+    if (this.session.dispatching) throw failure('BROWSER_TARGET_BUSY','已有网页输入正在执行。');
+    const input=this.session.humanInput;
+    this.session.dispatching=true;
+    try {
+      await clickTarget(wc,point,guard);
+      if (canvas && turn) turn.playedAt=input;
+    } catch (error) {
+      if (canvas && turn && error.code==='RESULT_UNKNOWN') turn.playedAt=input;
+      throw error;
+    } finally {
+      this.session.dispatching=false;
+    }
   }
 
   foreground() {
@@ -298,8 +309,8 @@ class PageControl {
       throw failure('VISUAL_TARGET_MISS','未命中可操作的链接、按钮或画布。请重新观察。');
     }
     if (link) {
-      if (!this.foreground() || shot.humanInput!==this.session.humanInput) {
-        throw failure('BROWSER_NOT_VISIBLE','当前网页未获得焦点或用户已操作。');
+      if (shot.humanInput!==this.session.humanInput) {
+        throw failure('VISUAL_TARGET_STALE','用户已操作，请重新观察。');
       }
       turn.frame=null;
       const sent=await controlProbe(JSON.stringify({action:'activate_link_at',x:px,y:py,observeId:shot.id}));
@@ -336,43 +347,24 @@ class PageControl {
       if (signal?.aborted || turn && this.runId!==visualRun) throw failure('CANCELLED','截图已停止。');
       this.session.check(approved,{page});
     };
-    const wc=this.browser.view.webContents;
-    // The toolbar can reflow the view when it first appears.
-    if (turn) {
-      let last='',stable=0;
-      for (let n=0;n<12 && stable<2;n++) {
-        await delay(32,undefined,{signal});
-        guard();
-        const bounds=JSON.stringify(this.browser.view.getBounds());
-        stable=bounds===last?stable+1:0;
-        last=bounds;
-      }
-    }
+    const wc=this.browser.tabs.get(this.browser.id).view.webContents;
+    // Only the first frame waits for the task controls to settle the displayed view.
+    const settling=turn && this.browser.bounds ? 120-(performance.now()-this.startedAt) : 0;
+    if (settling>0) await delay(settling,undefined,{signal});
     const locked=await evaluate(wc,()=>!!document.querySelector(
       'input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]'));
     guard();
     if (locked) throw failure('PERMISSION_DENIED','含凭据输入字段的页面无法提取。');
     const id=randomUUID();
-    const viewport=turn && await evaluate(wc,interact,{action:'freeze',observeId:id});
+    const viewport=turn && format==='png' && await evaluate(wc,interact,{action:'freeze',observeId:id});
     const zoom=wc.getZoomFactor(), humanInput=this.session.humanInput;
-    let bytes;
-    if (format==='png') {
-      for (let attempt=0;attempt<3;attempt++) {
-        guard();
-        try {
-          bytes=(await wc.capturePage()).toPNG();
-          if (bytes.length) break;
-        } catch (error) {
-          if (attempt===2) throw failure('MEDIA_UNAVAILABLE','Chromium 未能取得可见画面。请保持页面可见并重新取图。');
-        }
-        if (attempt<2) await delay(200,undefined,{signal});
-      }
-    } else {
-      bytes=await wc.printToPDF({printBackground:true});
-    }
+    const bytes=format==='png' ? (await captureViewport(wc,guard,signal)).toPNG() :
+      await wc.printToPDF({printBackground:true});
+    const sameViewport=!viewport || await evaluate(wc,({x,y,width,height})=>
+      scrollX===x && scrollY===y && innerWidth===width && innerHeight===height,viewport);
     guard();
-    if (visualRun && humanInput!==this.session.humanInput) {
-      throw failure('VISUAL_TARGET_STALE','截图期间检测到用户操作，请重新观察。');
+    if (!sameViewport || visualRun && humanInput!==this.session.humanInput) {
+      throw failure('VISUAL_TARGET_STALE','截图期间视口或用户输入发生变化，请重新观察。');
     }
     if (!bytes?.length || bytes.length>16*1024*1024) throw failure('RESOURCE_LIMIT','网页素材为空或过大。');
     let vision;
@@ -394,10 +386,11 @@ class PageControl {
       throw failure('VISUAL_TARGET_STALE','画面分析返回时截图已过期，请重新观察。');
     }
     frame.approved=true;
+    frame.until=Date.now()+60000;
   }
 
   captureGrant(approved, runId) {
-    const current=this.session.check(approved,{visible:false});
+    const current=this.session.check(approved);
     if (current.generation!==approved.generation &&
         this.session.turn(runId).observation?.sequence!==current.generation) {
       throw failure('STALE_TARGET','页面已变化，请重新观察后再提取。');

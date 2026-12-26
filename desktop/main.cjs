@@ -2,7 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, protocol, session, shell, nativeIma
 const { existsSync } = require('node:fs');
 const { stat, mkdtemp, rm, writeFile, copyFile, mkdir, realpath } = require('node:fs/promises');
 const { constants } = require('node:fs');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -32,6 +32,9 @@ let floatingState;
 let expandedFloating;
 const mediaFiles = new Map();
 const activeMedia = new Set();
+const mediaErrors = new Set(['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED',
+  'MEDIA_BUSY','PERMISSION_DENIED','STALE_TARGET','VISUAL_TARGET_STALE','PAGE_LOADING','BROWSER_PAUSED','CANCELLED',
+  'MEDIA_UNAVAILABLE']);
 const video = new VideoSource({
   probe: path.join(root, 'ffmpeg', 'bin', 'ffprobe.exe'),
   encode: path.join(root, 'ffmpeg', 'bin', 'ffmpeg.exe'),
@@ -76,8 +79,8 @@ function notify(value) {
       if (data?.page) browser.control.validate(value.grant,data.page);
       if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
     }).catch(error => owner.send('media.complete', {
-      trace: value.trace, code: ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY','PERMISSION_DENIED','STALE_TARGET','PAGE_LOADING'].includes(error.code)?error.code:'MEDIA_UNAVAILABLE',
-      error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || ['RESOURCE_LIMIT','MEDIA_RANGE_MISMATCH','MEDIA_REVOKED','MEDIA_CHANGED','MEDIA_BUSY','PERMISSION_DENIED','STALE_TARGET','PAGE_LOADING'].includes(error.code))
+      trace: value.trace, code: mediaErrors.has(error.code)?error.code:'MEDIA_UNAVAILABLE',
+      error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || mediaErrors.has(error.code))
         ? error.message.slice(0,180) : '媒体已更换、未授权或超出接口大小限制。请检查原文件及范围。',
     }, value.epoch).catch(() => {}));
     return;
@@ -149,7 +152,9 @@ async function prepareMedia({ trace, epoch, source, id, start, end, format, gran
     if (!['pdf','png'].includes(format) || !browser || !grant) throw new Error('浏览器未授权。');
     const owner=browser;
     const target=owner.control.captureGrant(grant,run_id);
+    const started=performance.now();
     const sample=await owner.control.capture(target,format,visual?run_id:null,{provisional:true});
+    const captureMs=Math.round(performance.now()-started);
     const folder=await mkdtemp(path.join(tmpdir(),'dayscom-agent-web-'));
     try {
       const file=path.join(folder,'page.'+format);
@@ -157,7 +162,8 @@ async function prepareMedia({ trace, epoch, source, id, start, end, format, gran
       if (!activeMedia.has(trace) || browser!==owner || epoch!==profileEpoch ||
           owner.control.grant()?.generation!==target.generation) throw new Error('网页已变更。');
       mediaFiles.set(trace,folder);
-      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图'),vision:sample.vision,page:sample.page};
+      return {path:file,name:'网页'+(format==='pdf'?'打印 PDF':'可见截图'),vision:sample.vision,page:sample.page,
+        capture_ms:captureMs,digest:format==='png'?createHash('sha256').update(sample.bytes).digest('hex'):undefined};
     } catch (error) {
       await rm(folder,{recursive:true,force:true}).catch(()=>{});
       throw error;

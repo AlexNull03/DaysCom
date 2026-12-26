@@ -1,5 +1,9 @@
 """Public, fixed guidance. Never include tool payloads, supplier bodies or paths."""
 HINTS={
+    "NAVIGATION_UNCONFIRMED":"已发出导航，未能确认同一标签的加载结果。请核对地址。",
+    "BROWSER_TARGET_BUSY":"浏览器目标暂不可接收输入，请稍后在同一页面重试。",
+    "IMAGE_UNCHANGED":"同一画面已经过两次分析，可以先沿用前面的观察。",
+    "VISION_TIMEOUT":"网页截图已保存，图片模型本次未及时返回。",
     "MOVE_UNCONFIRMED":"鼠标点击已经发出，目标交叉点没有可核实的新棋子。为避免多下一手，已暂停接力。",
     "BOARD_CHANGED":"棋盘已经变化，请保持完整棋盘可见后再继续。",
     "BROWSER_PAUSED":"网页操作已暂停。恢复后可重新发起。",

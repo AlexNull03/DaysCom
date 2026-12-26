@@ -62,7 +62,7 @@ npm.cmd run test:desktop
 
 当前开发版为 **0.1.10**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.10 修订规范](doc/0.1.10%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
 
-三个 Windows 分发形态：`DaysCom-0.1.10-Setup.exe` 安装到当前用户，`DaysCom-0.1.10-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.10.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
+三个 Windows 分发形态：`DaysCom-0.1.11-Setup.exe` 安装到当前用户，`DaysCom-0.1.11-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.11.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
@@ -74,7 +74,7 @@ node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --installer "C:\path\to\ISCC.exe"
 ```
 
-同版本修订可给构建、压缩、便携和安装版命令各加同一个 `--revision repair1`，生成独立文件名，应用版本保持 0.1.10。完整可见的标准 15×15 双人五子棋页面可在检测到有效落子后继续接力。详情见[修订规范](doc/0.1.10%20修订规范.md)。
+同版本修订可给构建、压缩、便携和安装版命令各加同一个 `--revision repair1`，生成独立文件名，应用版本保持 package.json 中的值。0.1.11 支持在后台取图和点击当前授权标签，标准 15×15 同屏五子棋可在检测到有效落子后继续。详情见[修订规范](doc/0.1.11%20修订规范.md)。
 
 打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。
 

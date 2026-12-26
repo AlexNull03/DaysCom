@@ -1,4 +1,4 @@
-﻿const { WebContentsView, session, shell, dialog } = require('electron');
+﻿const { BaseWindow, WebContentsView, session, shell, dialog } = require('electron');
 const { PageControl } = require('./page-control.cjs');
 const { randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
@@ -37,6 +37,8 @@ class Browser {
     this.closed = [];
     this.id = null;
     this.view = null;
+    this.offscreenWindow = null;
+    this.offscreenView = null;
     this.bounds = null;
     this.binding = null;
     this.interaction = 0;
@@ -99,7 +101,8 @@ class Browser {
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, nodeIntegration: false,
       contextIsolation: true, webSecurity: true, webviewTag: false, navigateOnDragDrop: false, devTools: false } });
     const wc = view.webContents;
-    const tab = { id, view, url: '', error: null, ready:false };
+    view.setBounds({x:0,y:0,width:1024,height:720});
+    const tab = { id, view, url: '', error: null, ready:false, documentId:randomUUID() };
     this.tabs.set(id, tab);
     const active = () => !this.disposed && this.tabs.has(id);
     wc.setWindowOpenHandler(({ url: next }) => {
@@ -112,6 +115,7 @@ class Browser {
     wc.on('did-start-navigation', (_event, _url, inPlace, main) => {
       if (!active() || !main || inPlace) return;
       tab.ready=false;
+      tab.documentId=randomUUID();
       if (this.id===id) this.resetGrant();
     });
     wc.on('did-start-loading', () => { if (active()) this.publish(); });
@@ -226,10 +230,22 @@ class Browser {
 
   layout() {
     const tab = this.tabs.get(this.id);
-    const next = this.bounds && tab?.url && !tab.error ? tab.view : null;
-    if (this.view && this.view !== next) this.window.contentView.removeChildView(this.view);
+    const rendered = !this.disposed && tab?.url && !tab.error ? tab.view : null;
+    const next = this.bounds?.width>0 && this.bounds?.height>0 ? rendered : null;
+    const offscreen = next ? null : rendered;
+    if (this.view && this.view !== next && !this.window.isDestroyed()) this.window.contentView.removeChildView(this.view);
+    if (this.offscreenView && this.offscreenView !== offscreen && !this.offscreenWindow.isDestroyed()) {
+      this.offscreenWindow.contentView.removeChildView(this.offscreenView);
+    }
+    if (offscreen && this.offscreenView !== offscreen) {
+      this.offscreenWindow ??= new BaseWindow({show:false,focusable:false,skipTaskbar:true,width:1024,height:720});
+      this.offscreenWindow.contentView.addChildView(offscreen);
+      const {width,height}=offscreen.getBounds();
+      offscreen.setBounds({x:0,y:0,width:width||1024,height:height||720});
+    }
     if (next && this.view !== next) this.window.contentView.addChildView(next);
     this.view = next;
+    this.offscreenView = offscreen;
     if (!next) return;
     const { x, y, width, height } = this.bounds;
     const [w, h] = this.window.getContentSize();
@@ -345,6 +361,7 @@ class Browser {
     for (const row of this.downloads.values()) if (row.state === 'progressing') row.item.cancel();
     this.bounds = null;
     for (const id of this.tabs.keys()) this.close(id);
+    if (this.offscreenWindow && !this.offscreenWindow.isDestroyed()) this.offscreenWindow.destroy();
     this.db.close();
   }
 }
