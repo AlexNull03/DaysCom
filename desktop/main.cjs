@@ -369,7 +369,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    ipcMain.handle('dayscom:floating', (event, action, data) => {
+    ipcMain.handle('dayscom:floating', async (event, action, data) => {
       if (action === 'update') {
         verify(event);
         if (data === null || (profileEpoch && data.epoch === profileEpoch)) updateFloatingChat(data);
@@ -378,6 +378,16 @@ if (!app.requestSingleInstanceLock()) {
       if (!floatingChat || event.sender !== floatingChat.webContents ||
           event.senderFrame !== floatingChat.webContents.mainFrame || event.senderFrame.url !== trustedUrl + '?floating=1') return null;
       if (action === 'state') return floatingState;
+      if (action==='older' && floatingState && Number.isSafeInteger(data) && data>0) {
+        const owner=floatingChat;
+        const {epoch,conversationId}=floatingState;
+        if (epoch!==profileEpoch) return null;
+        const result=await bridge.send('conversation.messages',{id:conversationId,before:data},epoch);
+        if (floatingChat!==owner || profileEpoch!==epoch || floatingState?.conversationId!==conversationId) return null;
+        if (!result.ok) return result;
+        const {messages,before}=result.data;
+        return {ok:true,data:{messages,before}};
+      }
       if (action==='compact') {
         const [width,height]=floatingChat.getSize();
         if (!expandedFloatingHeight) {

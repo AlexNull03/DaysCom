@@ -1,30 +1,85 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, Globe2, Square, Minus, Maximize2 } from 'lucide-react';
 import { PermissionSelect } from './permission';
 import { IconButton } from './controls';
 import { MessageBody } from './message-body';
+import { unwrap } from './api';
 
 export default function FloatingChat() {
   const [data, setData] = useState(null), [draft, setDraft] = useState('');
   const [compact,setCompact]=useState(false), [edit,setEdit]=useState(false);
+  const [loadingEarlier,setLoadingEarlier]=useState(false), [historyError,setHistoryError]=useState('');
   const edited = useRef(false), scroll = useRef(null);
+  const scrollState=useRef({conversation:null,follow:true,top:0,anchor:null});
   useEffect(() => {
-    let active = true;
+    let active = true, received = false;
     function update(state) {
       if (!active || !state) return;
-      setData(state);
+      received = true;
+      setData(previous => {
+        if (previous?.conversationId!==state.conversationId || previous.epoch!==state.epoch || !state.rows.length) return state;
+        const older=previous.rows.filter(row=>row.ordinal<state.rows[0].ordinal);
+        if (!older.length) return state;
+        return {...state, rows:[...older,...state.rows], before:previous.before};
+      });
       if (!edited.current || !state.draft) {
         setDraft(state.draft);
         edited.current = false;
       }
     }
     const stop = window.floating.subscribe(update);
-    window.floating.action('state').then(update);
+    window.floating.action('state').then(state=>{ if (!received) update(state); });
     return () => { active = false; stop(); };
   }, []);
-  useEffect(() => {
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [data?.rows]);
+  useLayoutEffect(() => {
+    const view=scroll.current;
+    if (!data || !view) return;
+    const state=scrollState.current;
+    if (state.conversation!==data.conversationId) {
+      state.conversation=data.conversationId;
+      state.follow=true;
+      state.anchor=null;
+    }
+    const anchor=state.anchor;
+    state.anchor=null;
+    if (anchor && view.contains(anchor.element)) {
+      view.scrollTop+=anchor.element.getBoundingClientRect().top-anchor.top;
+    } else {
+      view.scrollTop=state.follow ? view.scrollHeight : state.top;
+    }
+    state.top=view.scrollTop;
+  }, [data?.rows,data?.conversationId,compact]);
+
+  function trackScroll({currentTarget:view}) {
+    const state=scrollState.current;
+    state.top=view.scrollTop;
+    state.follow=view.scrollHeight-view.clientHeight-view.scrollTop<=24;
+  }
+
+  async function loadEarlier() {
+    if (loadingEarlier || !data.before) return;
+    setLoadingEarlier(true);
+    setHistoryError('');
+    const {before,conversationId,epoch}=data;
+    try {
+      const page=unwrap(await window.floating.action('older',before));
+      const view=scroll.current;
+      if (view) {
+        const start=view.getBoundingClientRect().top;
+        const element=Array.from(view.querySelectorAll('article')).find(row=>row.getBoundingClientRect().bottom>start);
+        scrollState.current.anchor=element ? {element,top:element.getBoundingClientRect().top} : null;
+      }
+      setData(current=>{
+        if (current.conversationId!==conversationId || current.epoch!==epoch || current.before!==before) return current;
+        return {...current, rows:[...page.messages,...current.rows], before:page.before};
+      });
+    } catch (error) {
+      setHistoryError(error.message);
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }
+
   if (!data) return <main className="floating-chat">正在打开对话…</main>;
   const reply=data.rows.at(-1)?.role==='assistant' && data.rows.at(-1)?.body;
   const toggle=async()=>{setCompact(await window.floating.action('compact'));setEdit(false);};
@@ -38,7 +93,11 @@ export default function FloatingChat() {
       {data.waiting ? '等待你操作网页' : data.page.loading ? '正在载入网页' : '当前网页'} · {data.page.title}
       {data.page.lastRead && ' · 取证 '+new Date(data.page.lastRead).toLocaleTimeString()}
     </small>}
-    {!compact && <section className="floating-messages" aria-label="网页对话记录" ref={scroll}>
+    {!compact && <section className="floating-messages" aria-label="网页对话记录" ref={scroll} onScroll={trackScroll} tabIndex={0}>
+      {data.before && <button type="button" className="button earlier" onClick={loadEarlier} disabled={loadingEarlier}>
+        {loadingEarlier ? '正在加载…' : '加载更早消息'}
+      </button>}
+      {historyError && <p className="message-problem" role="alert">{historyError}</p>}
       {data.rows.map(row => <article key={row.id} className="video-chat-row">
         <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>
         <MessageBody row={row} />

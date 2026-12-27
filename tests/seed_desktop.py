@@ -1,10 +1,11 @@
+import json
 import sys
 from pathlib import Path
 
 import keyring
 
 from dayscom.providers import VAULT, vault_delete, vault_write
-from dayscom.storage import Storage
+from dayscom.storage import Storage, now
 
 
 home = Path(sys.argv[2]).resolve() / "profiles-v1"
@@ -32,6 +33,25 @@ if sys.argv[1] == "create":
     pdf.showPage()
     pdf.drawString(50, 430, "SAMPLE PAGE 2")
     pdf.save()
+elif sys.argv[1] == "floating-history":
+    profile=storage.create_profile("长对话测试")
+    storage.activate(profile)
+    stamp=now()
+    conversation="a"*32
+    body="长回复起始标记\n\n"+("这是需要完整显示的对话内容。\n\n"*850)+"浮窗长回复尾部标记"
+    blocks=[
+        {"kind":"diagnostic","key":"fixture-tool","name":"browser_action","status":"completed"},
+        {"kind":"text","text":body},
+    ]
+    with storage.db as db:
+        db.execute("INSERT INTO conversation(id,title,updated) VALUES(?,?,?)",
+                   (conversation,"长对话浮窗测试",stamp))
+        db.executemany("INSERT INTO message VALUES(?,?,?,?,?,?,?)",(
+            (f"{ordinal:032x}",conversation,ordinal,"user" if ordinal%2 else "assistant",
+             f"历史消息 {ordinal:02d}", "completed",stamp) for ordinal in range(1,88)
+        ))
+        db.execute("INSERT INTO message VALUES(?,?,?,?,?,?,?)",("b"*32,conversation,88,"assistant",body,"completed",stamp))
+        db.execute("INSERT INTO chat_timeline VALUES(?,?)",("b"*32,json.dumps(blocks,ensure_ascii=False)))
 elif sys.argv[1] == 'read-ocr':
     from pypdf import PdfReader
     assert '2026' in PdfReader(home.parent/'ocr.pdf').pages[0].extract_text()
