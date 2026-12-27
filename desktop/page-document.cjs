@@ -37,10 +37,12 @@ function interact(request) {
     const box=el.getBoundingClientRect();
     return JSON.stringify([signature(el),box.x,box.y,box.width,box.height]);
   };
+  const rendered = item => item.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+    !item.closest('[hidden],[inert],[aria-hidden="true"]');
   const visible = item => {
     const rect = item.getBoundingClientRect();
-    return item.checkVisibility({opacityProperty:true,visibilityProperty:true}) && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight &&
-      rect.left < innerWidth && getComputedStyle(item).visibility === 'visible' && !item.closest('[hidden],[inert],[aria-hidden="true"]');
+    return rendered(item) && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+      rect.top < innerHeight && rect.left < innerWidth;
   };
   // Keep references inside this isolated document. A replaced link is not the same target.
   if (request.action==='freeze') {
@@ -86,13 +88,42 @@ function interact(request) {
     observation.observer = new MutationObserver(() => { observation.changed=true; });
     observation.observer.observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
     globalThis.__dayscomView=observation;
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let text = '', examined = 0;
-    while (text.length < (request.value ? 400 : 1800) && walker.nextNode() && ++examined < 15000) {
-      const el = walker.currentNode.parentElement;
-      if (el && !el.closest('script,style,form,input,textarea,select,[contenteditable]') && visible(el)) {
-        const part=walker.currentNode.textContent.trim().slice(0,500);
-        if (!privateText.test(part)) text += ' ' + part;
+    const pageScope=request.scope==='page';
+    const cursor=pageScope && request.target ? /^(\d{1,5}):(\d{1,7})$/.exec(request.target) : null;
+    if (request.target && !cursor) return {error:'请使用本次整页观察返回的段落位置。',code:'INVALID_ARGUMENT'};
+    const start=Number(cursor?.[1] ?? 1), startOffset=Number(cursor?.[2] ?? 0);
+    const budget=pageScope ? 2600 : request.value ? 400 : 1800;
+    const query=pageScope ? request.value.trim().toLowerCase() : '';
+    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+    const range=document.createRange();
+    const onScreen=rect=>rect.width>0 && rect.height>0 && rect.right>0 && rect.bottom>0 &&
+      rect.left<innerWidth && rect.top<innerHeight;
+    const contained=rect=>rect.left>=0 && rect.top>=0 && rect.right<=innerWidth && rect.bottom<=innerHeight;
+    let probes=0;
+    function visibleText(node,first,last) {
+      if (first>=last || ++probes>800) return '';
+      range.setStart(node,first);
+      range.setEnd(node,last);
+      const rects=[...range.getClientRects()];
+      if (!rects.some(onScreen)) return '';
+      if (rects.every(contained) || last-first===1) return node.data.slice(first,last);
+      const middle=(first+last)>>1;
+      return visibleText(node,first,middle)+visibleText(node,middle,last);
+    }
+    let text='', examined=0, nextCursor=null;
+    while (walker.nextNode() && ++examined<=15000) {
+      if (examined<start) continue;
+      const node=walker.currentNode, el=node.parentElement;
+      if (!el || !node.data.trim() || el.closest('script,style,form,input,textarea,select,[contenteditable]') ||
+          !(pageScope ? rendered(el) : visible(el))) continue;
+      const part=(pageScope ? node.data : visibleText(node,0,node.length)).trim();
+      if (!part || privateText.test(part) || query && !part.toLowerCase().includes(query)) continue;
+      const offset=examined===start ? startOffset : 0;
+      const room=budget-text.length-(text?1:0);
+      if (room>0) text+=(text?'\n':'')+part.slice(offset,offset+room);
+      if (room<=0 || part.length-offset>room) {
+        if (pageScope) nextCursor=`${examined}:${offset+Math.max(0,room)}`;
+        break;
       }
     }
     const players=[...document.querySelectorAll('video')].filter(video=>visible(video) && video.readyState>0)
@@ -110,13 +141,19 @@ function interact(request) {
     const ambiguous=first && second && second.area>=first.area*.6;
     const player=first && !ambiguous ? {paused:first.paused,currentTime:first.currentTime,
       duration:first.duration,readyState:first.readyState} : null;
-    return { title: privateText.test(document.title)?'':document.title.slice(0,160), text, controls, player,
+    const headings=[...document.querySelectorAll('h1,h2,h3,[role=heading]')]
+      .filter(visible).map(item=>item.textContent.trim().slice(0,120)).filter(title=>title && !privateText.test(title)).slice(0,5);
+    const surfaces=[...document.querySelectorAll('canvas,iframe')].filter(visible).slice(0,6).map(el=>{
+      const rect=el.getBoundingClientRect();
+      return {kind:el.localName,x:Math.round(rect.x),y:Math.round(rect.y),
+        width:Math.round(rect.width),height:Math.round(rect.height)};
+    });
+    const maxScrollY=Math.max(0,(document.scrollingElement || document.documentElement).scrollHeight-innerHeight);
+    return { title: privateText.test(document.title)?'':document.title.slice(0,160), text, controls, player, headings,surfaces,
+      scope:pageScope?'page':'viewport', next_cursor:nextCursor, scan_limited:examined>15000,
       playerStatus:player?'available':ambiguous?'ambiguous':'unavailable',
-      viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY} };
-  }
-  if (request.action === 'scroll') {
-    scrollBy(0, (request.value === 'up' ? -1 : 1) * innerHeight * .75);
-    return { scrolled: true };
+      viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY,maxScrollY,
+        at_top:scrollY<=0,at_bottom:scrollY>=maxScrollY-1} };
   }
   const observation=globalThis.__dayscomView;
   const entry=observation?.token===request.observeId?observation.nodes.get(request.target):null;
@@ -203,9 +240,40 @@ function childCanvasHit(x,y) {
     getComputedStyle(node).visibility==='visible';
 }
 
+// Keep the measured scrolling elements in the isolated world across a trusted wheel event.
+function scrollDocument(mode,value) {
+  if (mode!=='measure') {
+    const x=innerWidth/2,y=innerHeight/2,root=document.scrollingElement || document.documentElement;
+    const targets=[];
+    for (let el=document.elementFromPoint(x,y);el && el!==root;el=el.parentElement) {
+      if (el.scrollHeight>el.clientHeight && /^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)) {
+        targets.push(el);
+      }
+    }
+    targets.push(root);
+    const distance=Math.max(1,Math.round(targets[0].clientHeight*.75));
+    const pixels=value==='up'?-distance:value==='down'?distance:Number(value);
+    globalThis.__dayscomScroll={pixels,targets:targets.map(el=>({el,top:el.scrollTop}))};
+    if (mode==='wheel') return {x,y,pixels};
+    const target=targets.find(el=>pixels<0?el.scrollTop>0:el.scrollTop+el.clientHeight<el.scrollHeight-1);
+    target?.scrollBy({top:pixels,behavior:'instant'});
+  }
+  const saved=globalThis.__dayscomScroll;
+  delete globalThis.__dayscomScroll;
+  if (!saved) return null;
+  const item=saved.targets.find(({el,top})=>el.scrollTop!==top) || saved.targets[0];
+  const before=Math.round(item.top),after=Math.round(item.el.scrollTop);
+  const max=Math.max(0,item.el.scrollHeight-item.el.clientHeight);
+  const boundary=saved.pixels<0 ? after<=0 : after>=max-1;
+  return {sent:true,scrolled:after!==before,before,after,delta:after-before,at_top:after<=0,at_bottom:after>=max-1,
+    direction:saved.pixels<0?'up':'down',scope:item.el===document.scrollingElement?'page':'container',
+    detail:after!==before?'已测得滚动位移。请核对新的可见内容。':
+      (boundary?'已到滚动边界。':'未测到滚动位移。')+'请换用当前控件或查看画面，不要重复同向滚动。'};
+}
+
 function evaluate(wc, fn, ...args) {
   const serialized=args.map(value=>JSON.stringify(value)).join(',');
   return wc.executeJavaScriptInIsolatedWorld(999,[{code:`(${fn.toString()})(${serialized})`}]);
 }
 
-module.exports={pageTitle,interact,canvasHit,childCanvasHit,evaluate};
+module.exports={pageTitle,interact,canvasHit,childCanvasHit,evaluate,scrollDocument};

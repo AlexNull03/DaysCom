@@ -54,7 +54,7 @@ const methods = new Set([
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'profile.rename', 'profile.delete', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models', 'provider.delete',
-  'model.save', 'model.select', 'model.purpose', 'model.quick', 'model.delete', 'chat.send', 'chat.stop', 'chat.retry',
+  'model.save', 'model.select', 'model.purpose', 'model.quick', 'model.delete', 'model.browser_vision', 'chat.send', 'chat.stop', 'chat.retry',
   'tool.decide', 'tool.audit', 'workspace.action', 'workspace.clear',
 ]);
 
@@ -105,7 +105,7 @@ function notify(value) {
       const control=browser.control;
       (async () => {
         const grant=control.validate(value.grant,value.expected);
-        if (value.accept_image) control.acceptImage(value.run_id,value.accept_image,value.grant,value.expected);
+        if (value.accept_image) await control.acceptImage(value.run_id,value.accept_image,value.grant,value.expected,value.sample);
         const unchanged=value.check_observation ?
           await control.observationCurrent(value.run_id,value.grant,value.expected) : undefined;
         return {grant,page:control.publicPage(),unchanged};
@@ -114,7 +114,8 @@ function notify(value) {
     }
     const controller=new AbortController();
     browserOperations.set(value.trace,controller);
-    const operation=value.wait_seconds ? browser.control.waitForInput(value.grant,value.run_id,value.wait_seconds,controller.signal)
+    const operation=value.driver ? browser.control.framework.handle({...value,signal:controller.signal})
+      : value.wait_seconds ? browser.control.waitForInput(value.grant,value.run_id,value.wait_seconds,controller.signal)
       : browser.control.run({...value,signal:controller.signal});
     operation.then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
       reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' })).finally(()=>browserOperations.delete(value.trace));
@@ -127,6 +128,20 @@ const profileRoot = () => path.join(app.getPath('userData'),'profiles-v1');
 
 async function prepareMedia({ trace, epoch, source, id, start, end, format, grant, selected, marks, run_id, visual, max_bytes, conversation, boxes }) {
   if (epoch !== profileEpoch) throw new Error('Profile changed');
+  if (source==='browser_image') {
+    const owner=browser, profile=profileId;
+    const check=()=>{
+      if (!activeMedia.has(trace) || epoch!==profileEpoch || profile!==profileId ||
+          !owner || owner!==browser || !grant || !owner.control.validate(grant).read) {
+        throw new Error('网页图片分析的授权已经结束。');
+      }
+    };
+    check();
+    const file=await evidence.lookup(profileRoot(),profile,conversation,id);
+    const {bytes}=await evidence.readPng(file);
+    check();
+    return {path:file,digest:createHash('sha256').update(bytes).digest('hex')};
+  }
   if (source==='image_mask') {
     const profile=profileId;
     const file=await evidence.lookup(profileRoot(),profile,conversation,id);

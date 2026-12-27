@@ -2,8 +2,7 @@
 
 import json
 import re
-from .tool_diagnostics import hint
-from .tool_records import public_args, public_output, safe_text
+from .tool_records import public_args, public_output, safe_text, tool_detail
 
 
 class Timeline:
@@ -70,8 +69,10 @@ class Timeline:
                         code = candidate
                 except (ValueError, AttributeError):
                     pass
-            block.update(status="failed" if code else "completed",code=code,detail=hint(code) if code else None,
-                         output=public_output(block["name"],output))
+            public=public_output(block["name"],output)
+            partial=(public.get("data") or {}).get("state")=="interrupted"
+            block.update(status="interrupted" if partial else "failed" if code else "completed",
+                         code=code,detail=tool_detail(public),output=public)
             return block
         return None
 

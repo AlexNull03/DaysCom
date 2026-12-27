@@ -216,10 +216,16 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
       </section>}
       {web && <section className="inspector-section">
         <h3>网页权限</h3>
-        <label className="check-label"><input type="checkbox" checked={!!web.read} disabled={!web.current} onChange={() => web.change('read')} />AI 阅读界面</label>
+        {web.control==='idle' ? <label className="check-label">AI 阅读界面
+          <select value={web.shareScope} onChange={event => web.changeScope(event.target.value)}>
+            <option value="none">不共享</option>
+            <option value="viewport">共享当前界面</option>
+            <option value="page">共享整个网页</option>
+          </select>
+        </label> : <p>由 Browser Use 按需读取</p>}
         <label className="check-label"><input type="checkbox" checked={!!web.control && web.control !== 'idle'}
           onChange={() => web.change(web.control === 'idle' ? 'start' : 'disable')} />Browser Use · 操作网页</label>
-        <p>开关跨标签保留。禁止执行只查看，询问执行逐次确认，自由执行可连续点击、切页并将截图发送给所选模型。登录请手动完成。</p>
+        <p>共享设置跨标签保留。禁止执行只查看，询问执行确认一组操作，自由执行可连续操作。登录可在当前网页由你接手。</p>
         {web.control==='running' && <button className="button button--small" onClick={web.share}>与 AI 一起操作画布</button>}
         {!web.bound && <p>先选择会话，开启的权限才会用于该对话。</p>}
         <button className="inspector-row" disabled={!web.current} onClick={web.select}><MessageSquare size={16}/><span className="ellipsis">{web.bound?.title || '未选择'}</span><small>选择会话</small></button>

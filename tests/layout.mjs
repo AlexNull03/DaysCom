@@ -14,6 +14,10 @@ page.setDefaultTimeout(12000);
 const button=name=>page.getByRole('button',{name,exact:true}).first();
 const times=[];
 try {
+  // Wait for the bundled Python service separately from the layout interactions.
+  const started=Date.now();
+  await page.getByText('欢迎来到 DaysCom',{exact:true}).waitFor({timeout:executablePath?85000:12000});
+  console.log('Workbench ready in ms',Date.now()-started);
   await button('选择本机用户').click();
   await page.getByLabel('新用户名称').fill('布局检查');
   await button('创建用户').click();

@@ -15,7 +15,7 @@ class BrowserSession {
   }
 
   turn(id) {
-    if (!this.turns.has(id)) this.turns.set(id,{frame:null,observation:null,playedAt:null});
+    if (!this.turns.has(id)) this.turns.set(id,{frame:null,observation:null});
     return this.turns.get(id);
   }
 
@@ -27,7 +27,6 @@ class BrowserSession {
   invalidate() {
     for (const turn of this.turns.values()) {
       turn.frame=null;
-      turn.board=null;
       turn.observation=null;
     }
     this.changed();
@@ -36,7 +35,10 @@ class BrowserSession {
   changed() { this.events.emit('change'); }
 
   input(contents, event) {
-    if (event.type!=='mouseUp' || event.button!=='left' || this.dispatching ||
+    const pointer=event.type==='mouseUp' && event.button==='left';
+    const key=event.type==='keyUp' && !event.control && !event.meta && !event.alt &&
+      !['Shift','Control','Meta','Alt'].includes(event.key);
+    if (!(pointer || key) || this.dispatching ||
         !this.control.foreground() || contents!==this.control.browser.view?.webContents) return;
     this.humanInput++;
     this.changed();

@@ -34,7 +34,8 @@ function Message({ row, retry, conversation }) {
       <MessageBody row={row} conversation={conversation} />
       {row.status === 'streaming' && <span className="streaming" role="status">正在回复<span>…</span></span>}
       {['failed', 'cancelled', 'interrupted'].includes(row.status) && <div className="message-problem">
-        <CircleAlert size={15} /><span>{row.error?.message ?? (row.status === 'cancelled' ? '已停止回复' : '上次回复中断')}</span>
+        <CircleAlert size={15} /><span>{row.error?.message && row.body?.includes(row.error.message)
+          ? '本次未完成，可以继续发消息。' : row.error?.message ?? (row.status === 'cancelled' ? '已停止回复' : '上次回复中断，已保留收到的内容。可以发消息继续。')}</span>
         {retry && <button className="quiet-button" type="button" onClick={retry}><RotateCcw size={14} />重试</button>}
       </div>}
       {row.body && <button type="button" className="quiet-button copy-button" onClick={async () => {
@@ -256,6 +257,8 @@ export default function App() {
       if (value.event === 'disconnect') {
         ++R.switchId;
         setConnection('offline');
+        setState(previous=>({...previous,runs:[]}));
+        setRows(previous=>previous.map(row=>row.status==='streaming'?{...row,status:'interrupted'}:row));
         changeVideo(null);
         setApprovals([]);
         setNotice('本地服务连接中断。恢复后可继续查看已经保存的消息。');
@@ -408,10 +411,12 @@ export default function App() {
       epoch: state.epoch, title: conversation?.title || '网页对话', conversationId: current,
       rows: recent, before: rows.length > recent.length || before ? recent[0]?.ordinal ?? null : null,
         page: floatingTab ? {title:floatingTab.title, loading:floatingTab.loading,lastRead:web.lastRead} : null,
-        draft, online, mode, running: Boolean(activeRun), busy: Boolean(activeRun || sending),
-        waiting: sceneWait?.kind==='browser' && sceneWait.conversation_id===current,
+        draft, online, mode, running: Boolean(activeRun), busy: Boolean(activeRun || sending || connection==='offline'),
+        problem:notice,
+        waiting: sceneWait?.kind==='browser' && sceneWait.conversation_id===current ?
+          (sceneWait.label || '等待你操作网页') : null,
     }).catch(display);
-  }, [showFloating, state.epoch, current, conversation?.title, rows, before, draft, online, mode, activeRun, sending, floatingTab?.id, floatingTab?.title, floatingTab?.loading, web?.lastRead, sceneWait]);
+  }, [showFloating, state.epoch, current, conversation?.title, rows, before, draft, online, mode, activeRun, sending, floatingTab?.id, floatingTab?.title, floatingTab?.loading, web?.lastRead, sceneWait, notice, connection]);
   useEffect(() => {
     if (!showFloating) window.desktop.floatingChat(null).catch(() => {});
   }, [showFloating]);
@@ -463,9 +468,17 @@ export default function App() {
     if (!wide) setRight(false);
   }
 
-  async function webControl(command) {
-    const response = await window.desktop.browser('control', { command }, state.epoch);
-    setWeb(unwrap(response));
+  async function webControl(command, scope) {
+    const response = unwrap(await window.desktop.browser('control', { command, scope }, state.epoch));
+    setWeb(response);
+    return response;
+  }
+  async function changeWebScope(scope) {
+    if (scope===web.shareScope) return;
+    const next=await webControl('share_scope',scope);
+    if (next.pageReadable && webBinding && configured && !activeRun) {
+      await reviewScene('browser',webBinding,{confirm:false});
+    }
   }
   async function changeMode(value) {
     if (value === mode) return;
@@ -524,9 +537,9 @@ export default function App() {
     else attachVideo(videoBinding).catch(display);
   }
 
-  async function reviewScene(source,id) {
+  async function reviewScene(source,id,{confirm=true}={}) {
     if (!id || !configured) { if (!configured) showModelSettings(); return; }
-    if (!await window.desktop.confirm('共享并总结', '让对应子智能体了解当前内容？',
+    if (confirm && !await window.desktop.confirm('共享并总结', '让对应子智能体了解当前内容？',
       '会发送当前会话资料与获准的场景内容给已配置模型，可能产生费用。发送原始文件或请求外部搜索时仍会确认。')) return;
     const payload={source,id,model_id:model.id,effort:model.effort,mode:id===current?mode:'ask',online};
     if (source==='reader') {
@@ -536,7 +549,7 @@ export default function App() {
       await changeVideoPermission(true);
       payload.video={id:video.id,time_ms:Math.round((player.current?.currentTime || 0)*1000)};
     } else {
-      if (!web.read) await webControl('read');
+      if (confirm && !web.pageReadable && web.control==='idle') await webControl('share_scope','viewport');
       payload.web=true;
     }
     await call('scene.scan',payload,state.epoch);
@@ -781,9 +794,9 @@ export default function App() {
         permit:direct(async(key,enabled)=>{await call('planner.permission',{key,enabled});await refresh();}),
         review:bindings.reader && area==='reader' ? direct(()=>reviewScene('reader',bindings.reader)) : null} : null}
       web={area === 'browser' && web ? { ...web, bound: state.conversations.find(c => c.id === webBinding),
-        share:direct(async()=>{if(await window.desktop.confirm('与 AI 一起使用','允许使用可见画布并在当前对话内落点？',
-          '仅在 DaysCom 内置网页操作。画面变化后需重新截图；可随时暂停或关闭。')) await webControl('shared');}),
-        change: direct(webControl), select: () => setModal('web-binding'),
+        share:direct(async()=>{if(await window.desktop.confirm('与 AI 一起使用','允许 AI 和你同时操作当前网页？',
+          '你和 AI 的操作可能相互干扰。可随时暂停或接管。')) await webControl('shared');}),
+        change: direct(webControl), changeScope:direct(changeWebScope), select: () => setModal('web-binding'),
         chat: direct(() => webBinding ? attachWeb(webBinding) : setModal('web-binding')),
         review:webBinding && webTab?.url ? direct(()=>reviewScene('browser',webBinding)) : null,
         detach: direct(detachWeb) } : null}

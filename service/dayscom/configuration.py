@@ -1,5 +1,6 @@
 """Local identities and model choices managed from Settings."""
 
+import asyncio
 import json
 import re
 import shutil
@@ -7,8 +8,11 @@ import sqlite3
 from contextlib import closing
 from urllib.parse import urlsplit
 
+from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, OpenAIResponsesModel, RunConfig, Runner
+
+from .browser_vision import verification_image, vision_signature
 from .errors import Failure
-from .providers import validate_text, vault_delete
+from .providers import client_for, model_code, remote_error, validate_text, vault_delete
 
 PURPOSES = {
     "search": "联网搜索", "image": "图片理解", "file": "原生文件理解",
@@ -31,6 +35,44 @@ def transport_supports(kind, provider, model_code=""):
 
 
 class Configuration:
+    def browser_vision_ready(self, model, provider):
+        return self.storage.pref("browser.vision."+model["id"])==vision_signature(model,provider)
+
+    async def model_browser_vision(self, params):
+        if type(params.get("enabled")) is not bool:
+            raise ValueError()
+        model = self.storage.one("SELECT * FROM model WHERE id=?", params["id"])
+        provider = self.storage.one("SELECT * FROM provider WHERE id=?", model["provider_id"])
+        key="browser.vision."+model["id"]
+        if not params["enabled"]:
+            with self.storage.db as db:
+                db.execute("DELETE FROM preference WHERE key=?",(key,))
+            return {"verified":False}
+        if params.get("confirmed") is not True:
+            raise Failure("APPROVAL_REQUIRED","请确认向当前模型发一张测试图片。")
+        epoch=self.epoch
+        expected,item=verification_image()
+        responses=provider["protocol"]=="responses"
+        adapter=OpenAIResponsesModel if responses else OpenAIChatCompletionsModel
+        try:
+            async with client_for(provider) as client, asyncio.timeout(35):
+                agent=Agent(name="网页图片能力验证",model=adapter(model_code(provider["base_url"],model["remote_id"]),client),
+                            model_settings=ModelSettings(max_tokens=800,store=False if responses else None))
+                run=await Runner.run(agent,input=[item],max_turns=1,run_config=RunConfig(tracing_disabled=True))
+        except TimeoutError:
+            raise Failure("VISION_TIMEOUT","测试图片未及时返回结果。") from None
+        except Failure:
+            raise
+        except Exception as error:
+            raise remote_error(error) from None
+        if self.epoch!=epoch or model!=self.storage.one("SELECT * FROM model WHERE id=?",model["id"]) or (
+                provider!=self.storage.one("SELECT * FROM provider WHERE id=?",provider["id"])):
+            raise Failure("STALE_TARGET","模型配置已改变，请重新验证。")
+        if not isinstance(run.final_output,str) or run.final_output.strip()!=expected:
+            raise Failure("CAPABILITY_UNVERIFIED","模型未正确读出测试图片中的数字。")
+        self.storage.pref(key,vision_signature(model,provider))
+        return {"verified":True}
+
     def profile_rename(self, params):
         name = validate_text(params.get("name"), "用户名", 40).strip()
         with self.storage.profiles as db:

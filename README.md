@@ -2,7 +2,7 @@
 
 一个让用户决定何时陪伴、看什么、能做什么的桌面智能体。希望它既能在聊天中记住前情，也能在读书、看视频、浏览网页和安排生活时理解眼前的内容；用户关掉授权后，它应当停下来。
 
-**2026-12-20 · Windows 免安装开发版。** 可使用六个工作台页面、按消息迁移数据、管理来源记忆及主动计划。模型和外部服务需要用户配置。当前测试范围与待验收项见[执行计划](doc/执行计划与验收标准.md)。
+**0.1.15 · 长对话和网页操作恢复。** 「设置 → 高级」可调整每条消息的对话与工具轮数，普通和网页主对话默认 2000 轮。网页浮窗支持回到最新，工具错误给出纠正建议，异常后保留已执行的进度。 [修订规范](doc/0.1.15%20修订规范.md) · [执行计划与验收](doc/执行计划与验收标准.md#长对话与网页恢复验收)
 
 ## 使用入口
 
@@ -10,7 +10,8 @@
 
 - 阅读支持本地 PDF、图片与 UTF-8 文本。Office 转换需要 LibreOffice 的 soffice 在 PATH 中。扫描页识别依赖 Windows OCR 语言包和本机脚本执行策略。
 - 视频支持本地播放、保存画面与导出片段。可选用已声明原生能力的模型处理用户手动选择的媒体文件。
-- 浏览器使用独立 Chromium 视图。在右栏选择会话、开启 Browser Use，再在输入栏选择询问执行或自由执行。可按图片说明、链接或截图定位入口，控制条可暂停和终止。
+- 浏览器使用独立 Chromium 视图。在右栏选择会话，Browser Use 关闭时可选不共享、共享当前界面或共享整个网页。开启 Browser Use 后按任务读取网页。询问执行可以确认一组操作，自由执行可以连续操作，控制条可暂停、终止或交还网页操作。
+- 在「设置 → 模型与用途」可验证网页直接读图。验证只发送一张含随机数字的合成图。需要按当前画面决策时由挂载模型直接看图。委派具体读图问题时才使用图片理解用途。 [0.1.14 修订规范](doc/0.1.14%20修订规范.md)
 - 日记可按日期浏览及恢复历史修订。日程提醒与主动计划仅在应用运行时检查。主动调用模型会产生供应商费用，请根据需要开启。
 - 本地服务支持生成待审代码并写入授权工作区。命令隔离执行、完整 Browser Use、真实供应商端到端能力、安装升级和跨机兼容性仍待验收。
 
@@ -40,6 +41,7 @@
 ```powershell
 python -m venv .dayscom-venv
 .\.dayscom-venv\Scripts\python.exe -m pip install -r service/requirements.txt
+.\.dayscom-venv\Scripts\python.exe -m pip install --target artifacts/browser-use/runtime -r service/requirements-browser.txt
 npm.cmd ci
 npm.cmd run build
 npm.cmd start
@@ -54,20 +56,25 @@ $env:PYTHONPATH = 'service'
 .\.dayscom-venv\Scripts\python.exe -m unittest discover -s tests -v
 npm.cmd test
 npm.cmd run test:desktop
+node tests/floating-history.mjs
+node tests/browser-target-desktop.mjs
 ```
 
-桌面测试启动独立的本机测试服务和临时用户库。布局与错误截图在本机 `test-results/desktop/`。应用无法连接后端时，先检查 `.dayscom-venv` 的 Python 和依赖，并重新运行构建。默认用户数据由 Electron 写入本机应用数据目录下的 `profiles-v1/`。
+桌面测试启动独立的本机测试服务和临时用户库。布局与错误截图在本机 `test-results/desktop/`。保持上述 PYTHONPATH 后，可用 `.\.dayscom-venv\Scripts\python.exe -B -X utf8 tests/long_chat.py` 单独跑默认 2000 轮压力测试。该测试在内存中模拟模型响应，实际执行 SDK 工具和数据库写入，不使用供应商账户。
+
+应用无法连接后端时，先检查 `.dayscom-venv` 的 Python 和依赖，并重新运行构建。默认用户数据由 Electron 写入本机应用数据目录下的 `profiles-v1/`。
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.10**（历史版本跳过 0.1.4），保留既有发行包。详见 [0.1.10 修订规范](doc/0.1.10%20修订规范.md) 和 [问题报告](doc/错误与问题汇报.md)。语音入口仍暂停。
+当前开发版为 **0.1.15**，保留既有发行包。构建时从独立目录加入锁定的 Browser Use 运行组件。 [0.1.15 修订规范](doc/0.1.15%20修订规范.md) · [问题报告](doc/错误与问题汇报.md)
 
-三个 Windows 分发形态：`DaysCom-0.1.11-Setup.exe` 安装到当前用户，`DaysCom-0.1.11-Portable.zip` 解压即用且数据在程序旁的 `UserData`，`DaysCom-0.1.11.zip` 解压即用且与安装版一样使用 Electron 用户目录。便携包的系统凭据仍由本机凭据库管理，不随文件夹移动。安装包未签名。构建拒绝覆盖已有同版本输出。
+Windows 提供用户安装包、数据随目录保存的便携包，以及与安装版同用 Electron 用户目录的免安装包。便携包的系统凭据仍由本机凭据库管理。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path release/DaysCom-0.1.10/DaysCom.exe).Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path -LiteralPath 'release/DaysCom-0.1.15/DaysCom.exe').Path
 node tests/desktop.mjs
+node tests/floating-history.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --portable

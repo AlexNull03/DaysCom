@@ -1,43 +1,49 @@
 const { randomUUID }=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
-const {pageTitle,interact,canvasHit,childCanvasHit,evaluate}=require('./page-document.cjs');
-const {boardAction}=require('./board-driver.cjs');
+const {pageTitle,interact,canvasHit,childCanvasHit,evaluate,scrollDocument}=require('./page-document.cjs');
 const {BrowserSession,failure}=require('./browser-session.cjs');
 const {captureViewport,clickTarget}=require('./browser-target.cjs');
+const {BrowserFramework}=require('./browser-framework.cjs');
 
 class PageControl {
   constructor(browser) {
     this.browser = browser;
     this.state = 'idle';
-    this.read = false;
+    this.shareScope = 'none';
     this.generation = 0;
     this.chromeGeneration = 0;
     this.runId = null;
     this.task = null;
     this.session = new BrowserSession(this);
+    this.framework = new BrowserFramework(this);
     this.lastRead = null;
   }
 
-  change(command) {
+  change(command, scope) {
     const active = ['running','shared'].includes(this.state);
-    if (command === 'read') this.read = !this.read;
-    else if (command === 'stop') { this.state = 'idle'; this.read = false; this.runId = null; }
+    if (command === 'share_scope' && this.state === 'idle' && ['none','viewport','page'].includes(scope)) {
+      if (this.shareScope === scope) return;
+      this.shareScope = scope;
+    }
+    else if (command === 'stop') { this.state = 'idle'; this.runId = null; }
     else if (command === 'disable') { this.state = 'idle'; this.runId = null; }
     else if (command === 'start' && this.state === 'idle') this.state = 'running';
     else if (command === 'pause' && active) {this.beforePause=this.state;this.state='paused';this.session.invalidate();}
     else if (command === 'resume' && this.state === 'paused') this.state = this.beforePause || 'running';
     else if (command === 'shared' && active) { this.state='shared'; }
     else throw new Error('当前状态无法执行该操作。');
-    if (['read','start','stop','disable'].includes(command)) {
+    if (['share_scope','start','stop','disable'].includes(command)) {
       this.invalidatePage();
       this.chromeGeneration++;
     }
+    if (['pause','stop','disable'].includes(command)) this.framework.release();
     if (command === 'resume') { this.task?.resolve(); this.task = null; }
     if (command === 'stop' || command==='disable') { this.task?.reject(new Error('浏览器授权已撤销。')); this.task = null; }
   }
 
   finish(runId) {
     this.session.finish(runId);
+    if (this.framework.owner===runId) this.framework.release();
     if (this.runId !== runId) return;
     this.runId = null;
     if (this.state === 'paused') this.state = this.beforePause || 'running';
@@ -56,6 +62,7 @@ class PageControl {
     const tab=this.browser.tabs.get(this.browser.id);
     const wc=tab?.view.webContents;
     return {tab_id:tab?.id ?? null, sequence:this.generation, document_id:tab?.documentId ?? null,
+      input_sequence:this.session.humanInput,
       title:wc && !tab.error ? pageTitle(wc.getTitle()) : '',
       origin:tab?.url ? new URL(tab.url).origin : null,
       loading:!!(wc && !tab.ready && wc.isLoadingMainFrame()), blank:!tab?.url, failed:!!tab?.error};
@@ -64,6 +71,9 @@ class PageControl {
   validate(approved, expected) {
     const current=this.session.check(approved,{page:expected,interaction:!!expected});
     if (expected && !current.read) throw failure('PERMISSION_DENIED','当前页面不可读取。');
+    if (expected?.input_sequence!==undefined && expected.input_sequence!==this.session.humanInput) {
+      throw failure('STALE_TARGET','网页已收到真人输入，请重新观察。');
+    }
     return current;
   }
 
@@ -81,12 +91,12 @@ class PageControl {
 
   grant() {
     const tab = this.browser.tabs.get(this.browser.id);
-    if (this.state === 'paused' || (!this.read && this.state === 'idle')) return null;
+    if (this.state === 'paused' || (this.shareScope === 'none' && this.state === 'idle')) return null;
     const chrome = ['running','shared'].includes(this.state);
     return { id: tab?.id, generation: this.generation, origin: tab?.url ? new URL(tab.url).origin : null,
-      read: Boolean(tab?.url && !tab.error && (this.read || chrome)),
+      read: Boolean(tab?.url && !tab.error && (this.shareScope !== 'none' || chrome)),
       write: Boolean(tab?.url && !tab.error && chrome),
-      chrome, chromeGeneration: this.chromeGeneration, interaction:this.browser.interaction };
+      chrome, share_scope:chrome?'task':this.shareScope, chromeGeneration: this.chromeGeneration, interaction:this.browser.interaction };
   }
 
   async run(request) {
@@ -108,7 +118,7 @@ class PageControl {
     const command=args.action;
     if (signal?.aborted) throw failure('CANCELLED','操作已停止。');
     const pageAction=!command.startsWith('chrome_');
-    const writes=!['observe','board_read','chrome_list'].includes(command);
+    const writes=!['observe','chrome_list'].includes(command);
     const current=this.session.check(grant,{write:writes});
     if (command==='open_observe') {
       this.activate(runId);
@@ -127,7 +137,7 @@ class PageControl {
       this.activate(runId);
       return this.browser.chrome(args,()=>!signal?.aborted && !!this.session.check(grant,{write:true}));
     }
-    if (!['observe','board_read','board_play','scroll','click','click_at','canvas_click','visual_click','input','select','game_key'].includes(command)) {
+    if (!['observe','scroll','click','click_at','canvas_click','visual_click','input','select','game_key'].includes(command)) {
       throw failure('INVALID_ARGUMENT','未知网页操作。');
     }
     if (command==='observe' && !this.browser.tabs.get(this.browser.id)?.url && current.chrome) {
@@ -145,15 +155,20 @@ class PageControl {
       return this.session.check(grant,{page,write:writes});
     };
     const wc=this.browser.tabs.get(this.browser.id).view.webContents;
-    if (command==='board_read' || command==='board_play') {
-      if (!grant.read && !grant.chrome) throw failure('PERMISSION_DENIED','请开启网页读取权限。');
-      if (command==='board_read' && !turn.board) await delay(140,undefined,{signal});
-      return boardAction(this,request,turn,page,wc,guard);
-    }
     if (['canvas_click','visual_click'].includes(command)) return this.clickVisual(wc,page,request,turn,guard);
     if (command!=='observe') {
       turn.frame=null;
       if (turn.observation?.sequence!==page.sequence) throw failure('STALE_TARGET','请先观察活动页面。');
+    }
+    if (command==='scroll') {
+      if (!['up','down'].includes(args.value) && !(/^[+-]?[0-9]{1,4}$/.test(args.value) &&
+          Math.abs(Number(args.value))>=1 && Math.abs(Number(args.value))<=1800)) {
+        throw failure('INVALID_ARGUMENT','滚动请用 up、down 或正负 1–1800 像素。');
+      }
+      guard();
+      const motion=await evaluate(wc,scrollDocument,'direct',args.value);
+      guard();
+      return motion;
     }
     if (command==='game_key') {
       const active=await evaluate(wc,()=>Boolean(document.activeElement?.matches('canvas') &&
@@ -168,7 +183,7 @@ class PageControl {
     }
     const observeId=command==='observe'?randomUUID():turn.observation.id;
     const humanInput=this.session.humanInput;
-    const result=await evaluate(wc,interact,{...args,observeId});
+    const result=await evaluate(wc,interact,{...args,observeId,scope:current.share_scope});
     if (!result) throw failure('STALE_TARGET','网页已变化，未取得操作结果。');
     if (result.error) throw failure(result.code || 'STALE_TARGET',result.error);
     if (result.link) {
@@ -220,33 +235,24 @@ class PageControl {
     this.activate(runId);
     const turn=this.session.turn(runId);
     turn.frame=null;
-    const start=Math.max(turn.playedAt ?? turn.observedInput ?? this.session.humanInput,turn.consumedInput ?? -1);
+    const start=Math.max(turn.observedInput ?? this.session.humanInput,turn.consumedInput ?? -1);
     const input=await this.session.wait(()=>{
       this.session.check(grant,{page});
       if (this.session.humanInput>start) return this.session.humanInput;
     },seconds*1000,signal);
     if (input===undefined) return {status:'timeout'};
     turn.consumedInput=input;
-    await delay(160,undefined,{signal});
     this.session.check(grant,{page});
-    return {status:'ready',event:'user_input',detail:'检测到网页内一次鼠标抬起。请重新观察确认局面。'};
+    return {status:'ready',event:'user_input',detail:'检测到真人网页输入。请重新观察当前局面。'};
   }
 
-  async dispatchPoint(wc,point,guard,{turn,canvas,beforeSend}={}) {
-    if (canvas && turn?.playedAt===this.session.humanInput) {
-      throw failure('USER_TURN_REQUIRED','本轮已点击画布一次。等用户下一次操作并重新观察后再接手。');
-    }
+  async dispatchPoint(wc,point,guard,{beforeSend}={}) {
     if (beforeSend) await beforeSend();
     guard();
     if (this.session.dispatching) throw failure('BROWSER_TARGET_BUSY','已有网页输入正在执行。');
-    const input=this.session.humanInput;
     this.session.dispatching=true;
     try {
       await clickTarget(wc,point,guard);
-      if (canvas && turn) turn.playedAt=input;
-    } catch (error) {
-      if (canvas && turn && error.code==='RESULT_UNKNOWN') turn.playedAt=input;
-      throw error;
     } finally {
       this.session.dispatching=false;
     }
@@ -262,11 +268,12 @@ class PageControl {
     if (!coords) throw Object.assign(new Error('请提供截图像素坐标 x,y。'),{code:'INVALID_ARGUMENT'});
     const [x,y]=coords.slice(1).map(Number);
     if (!shot?.approved || shot.id!==args.target || shot.wc!==wc || shot.sequence!==page.sequence ||
-        shot.until<Date.now() || shot.humanInput!==this.session.humanInput || shot.zoom!==wc.getZoomFactor() || x>=shot.width || y>=shot.height) {
+        shot.until<Date.now() || shot.humanInput!==this.session.humanInput || shot.zoom!==wc.getZoomFactor() ||
+        x>=shot.inputWidth || y>=shot.inputHeight) {
       throw failure('VISUAL_TARGET_STALE','截图标识无效或已使用，请重新截图并取得有效分析。');
     }
     guard();
-    const px=x*shot.viewport.width/shot.width,py=y*shot.viewport.height/shot.height;
+    const px=x*shot.viewport.width/shot.inputWidth,py=y*shot.viewport.height/shot.inputHeight;
     const probe=()=>wc.executeJavaScriptInIsolatedWorld(999,[{code:`
       scrollX===${shot.viewport.x} && scrollY===${shot.viewport.y} && innerWidth===${shot.viewport.width} &&
       innerHeight===${shot.viewport.height} ? (${canvasHit.toString()})(${px},${py}) : 'viewport_changed'
@@ -337,6 +344,10 @@ class PageControl {
   }
 
   async capture(approved, format, visualRun, {provisional=false,signal}={}) {
+    const current=this.session.check(approved);
+    if (format==='pdf' && current.share_scope==='viewport') {
+      throw failure('PERMISSION_DENIED','当前共享范围为可见界面，请使用截图。');
+    }
     const turn=visualRun ? this.session.turn(visualRun) : null;
     if (turn) {
       turn.frame=null;
@@ -370,7 +381,7 @@ class PageControl {
     let vision;
     if (viewport && format==='png' && ['running','shared'].includes(this.state)) {
       const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
-      turn.frame={id,wc,sequence:page.sequence,viewport,width,height,zoom,
+      turn.frame={id,wc,sequence:page.sequence,viewport,width,height,inputWidth:width,inputHeight:height,zoom,
         approved:!provisional,humanInput:this.session.humanInput,until:Date.now()+75000};
       vision={id,width,height};
     }
@@ -379,11 +390,26 @@ class PageControl {
     return {bytes,vision,page:{...this.publicPage(),captured_at:this.lastRead}};
   }
 
-  acceptImage(runId, id, approved, page) {
+  async acceptImage(runId, id, approved, page, sample) {
     this.validate(approved,page);
-    const frame=this.session.turn(runId).frame;
-    if (!frame || frame.id!==id || frame.humanInput!==this.session.humanInput || frame.until<Date.now()) {
+    const turn=this.session.turn(runId);
+    const frame=turn.frame;
+    const fresh=()=>frame && frame===turn.frame && frame.id===id && frame.humanInput===this.session.humanInput &&
+      frame.until>=Date.now() && frame.zoom===frame.wc.getZoomFactor();
+    if (!fresh()) {
       throw failure('VISUAL_TARGET_STALE','画面分析返回时截图已过期，请重新观察。');
+    }
+    const sameViewport=await evaluate(frame.wc,({x,y,width,height})=>
+      scrollX===x && scrollY===y && innerWidth===width && innerHeight===height,frame.viewport);
+    this.validate(approved,page);
+    if (!sameViewport || !fresh()) throw failure('VISUAL_TARGET_STALE','网页视口已变化，请重新观察。');
+    if (sample) {
+      if (!Number.isSafeInteger(sample.width) || !Number.isSafeInteger(sample.height) ||
+          sample.width<1 || sample.height<1 || sample.width>frame.width || sample.height>frame.height) {
+        throw failure('INVALID_ARGUMENT','图片取样尺寸超出当前截图。');
+      }
+      frame.inputWidth=sample.width;
+      frame.inputHeight=sample.height;
     }
     frame.approved=true;
     frame.until=Date.now()+60000;

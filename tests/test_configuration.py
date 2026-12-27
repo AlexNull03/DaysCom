@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from dayscom.application import Application
+from dayscom.browser_vision import vision_signature
 from dayscom.configuration import PURPOSES
 from dayscom.errors import Failure
 from dayscom.tools import ToolContext, build_tools
@@ -95,6 +96,21 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Failure) as problem:
             self.app.model_purpose({"kind": "video", "id": primary["id"], "declared": True})
         self.assertEqual(problem.exception.code, "PROTOCOL_UNSUPPORTED")
+
+    async def test_browser_vision_verification_is_scoped_to_model_route_and_can_be_disabled(self):
+        self.provider("vision")
+        model=self.model("vision","image-model")
+        provider=self.storage.one("SELECT * FROM provider WHERE id=?","vision")
+        with self.assertRaises(Failure) as needs_confirmation:
+            await self.app.model_browser_vision({"id":model["id"],"enabled":True})
+        self.assertEqual(needs_confirmation.exception.code,"APPROVAL_REQUIRED")
+        self.storage.pref("browser.vision."+model["id"],vision_signature(model,provider))
+        self.assertTrue(self.app.browser_vision_ready(model,provider))
+        for field, value in (("base_url","https://other.example/v1"),("protocol","responses"),("region","test")):
+            self.assertFalse(self.app.browser_vision_ready(model,{**provider,field:value}))
+        self.assertFalse(self.app.browser_vision_ready({**model,"remote_id":"other"},provider))
+        self.assertEqual(await self.app.model_browser_vision({"id":model["id"],"enabled":False}),{"verified":False})
+        self.assertFalse(self.app.browser_vision_ready(model,provider))
 
     async def test_edit_model_code_and_delete(self):
         self.provider("provider", "responses")

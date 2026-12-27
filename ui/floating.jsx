@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ArrowUpRight, Globe2, Square, Minus, Maximize2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Globe2, Square, Minus, Maximize2 } from 'lucide-react';
 import { PermissionSelect } from './permission';
 import { IconButton } from './controls';
 import { MessageBody } from './message-body';
@@ -9,8 +9,9 @@ export default function FloatingChat() {
   const [data, setData] = useState(null), [draft, setDraft] = useState('');
   const [compact,setCompact]=useState(false), [edit,setEdit]=useState(false);
   const [loadingEarlier,setLoadingEarlier]=useState(false), [historyError,setHistoryError]=useState('');
-  const edited = useRef(false), scroll = useRef(null);
-  const scrollState=useRef({conversation:null,follow:true,top:0,anchor:null});
+  const [away,setAway]=useState(false);
+  const edited = useRef(false), scroll = useRef(null), content=useRef(null);
+  const scrollState=useRef({follow:true,top:0,anchor:null});
   useEffect(() => {
     let active = true, received = false;
     function update(state) {
@@ -31,29 +32,50 @@ export default function FloatingChat() {
     window.floating.action('state').then(state=>{ if (!received) update(state); });
     return () => { active = false; stop(); };
   }, []);
-  useLayoutEffect(() => {
+  function latest() {
     const view=scroll.current;
-    if (!data || !view) return;
+    if (!view) return;
+    view.scrollTop=view.scrollHeight;
+    scrollState.current={follow:true,top:view.scrollTop,anchor:null};
+    setAway(false);
+  }
+  useLayoutEffect(()=>{
+    scrollState.current={follow:true,top:0,anchor:null};
+    setAway(false);
+  },[data?.conversationId,data?.epoch]);
+
+  useLayoutEffect(()=>{
+    const view=scroll.current;
+    if (!view) return;
     const state=scrollState.current;
-    if (state.conversation!==data.conversationId) {
-      state.conversation=data.conversationId;
-      state.follow=true;
-      state.anchor=null;
-    }
+    view.scrollTop=state.follow ? view.scrollHeight : state.top;
+    // A tool disclosure, zoom or input resize can change either box without new rows.
+    const observer=new ResizeObserver(()=>{
+      if (scrollState.current.follow) latest();
+      else trackScroll(view);
+    });
+    observer.observe(view);
+    observer.observe(content.current);
+    return ()=>observer.disconnect();
+  },[data?.conversationId,data?.epoch,compact]);
+
+  useLayoutEffect(()=>{
+    const view=scroll.current;
+    if (!view) return;
+    const state=scrollState.current;
     const anchor=state.anchor;
     state.anchor=null;
     if (anchor && view.contains(anchor.element)) {
       view.scrollTop+=anchor.element.getBoundingClientRect().top-anchor.top;
-    } else {
-      view.scrollTop=state.follow ? view.scrollHeight : state.top;
-    }
-    state.top=view.scrollTop;
-  }, [data?.rows,data?.conversationId,compact]);
+      trackScroll(view);
+    } else if (state.follow) latest();
+  },[data?.rows]);
 
-  function trackScroll({currentTarget:view}) {
+  function trackScroll(view) {
     const state=scrollState.current;
     state.top=view.scrollTop;
-    state.follow=view.scrollHeight-view.clientHeight-view.scrollTop<=24;
+    state.follow=view.scrollHeight-view.clientHeight-view.scrollTop<=3;
+    setAway(!state.follow);
   }
 
   async function loadEarlier() {
@@ -90,10 +112,20 @@ export default function FloatingChat() {
       <IconButton icon={Globe2} label="联网搜索" aria-pressed={data.online} onClick={() => window.floating.action('online')} />
       <IconButton icon={ArrowUpRight} label="回到主聊天" onClick={() => window.floating.action('main')} /></header>}
     {!compact && data.page && <small className="floating-page ellipsis" title={data.page.title}>
-      {data.waiting ? '等待你操作网页' : data.page.loading ? '正在载入网页' : '当前网页'} · {data.page.title}
+      {data.waiting || (data.page.loading ? '正在载入网页' : '当前网页')} · {data.page.title}
       {data.page.lastRead && ' · 取证 '+new Date(data.page.lastRead).toLocaleTimeString()}
     </small>}
-    {!compact && <section className="floating-messages" aria-label="网页对话记录" ref={scroll} onScroll={trackScroll} tabIndex={0}>
+    {!compact && <div className="floating-transcript">
+    <section className="floating-messages" aria-label="网页对话记录" ref={scroll}
+      onScroll={event=>trackScroll(event.currentTarget)} tabIndex={0}
+      onClickCapture={event=>{
+        const summary=event.target.closest('summary');
+        if (summary && !summary.parentElement.open) scrollState.current.follow=false;
+      }}
+      onKeyDown={event=>{
+        if (event.key==='End' && !event.shiftKey) {event.preventDefault();latest();}
+      }}>
+      <div ref={content} className="floating-content">
       {data.before && <button type="button" className="button earlier" onClick={loadEarlier} disabled={loadingEarlier}>
         {loadingEarlier ? '正在加载…' : '加载更早消息'}
       </button>}
@@ -101,12 +133,25 @@ export default function FloatingChat() {
       {data.rows.map(row => <article key={row.id} className="video-chat-row">
         <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>
         <MessageBody row={row} />
-        {row.error && <p className="message-problem">{row.error.message}</p>}
+        {row.status==='streaming' && <small className="streaming" role="status">正在回复…</small>}
+        {['failed','cancelled','interrupted'].includes(row.status) && !(row.error?.message && row.body?.includes(row.error.message)) && <p className="message-problem" role="status">
+          {row.error?.message || (row.status==='cancelled'?'已停止回复':'上次回复中断，已保留收到的内容。可以发消息继续。')}
+        </p>}
       </article>)}
-    </section>}
+      {data.problem && <p role="alert" className="message-problem">{data.problem}</p>}
+      </div>
+    </section>
+    {away && <button type="button" className="button floating-latest" onClick={()=>{latest();scroll.current.focus({preventScroll:true});}}>
+      <ArrowDown size={14}/>回到最新
+    </button>}
+    </div>}
     <form onSubmit={event => {
       event.preventDefault();
-      if (draft.trim() && !data.busy) window.floating.action('send', draft);
+      if (draft.trim() && !data.busy) {
+        scrollState.current.follow=true;
+        latest();
+        window.floating.action('send', draft);
+      }
     }}>
       {compact && <><IconButton icon={Maximize2} label="展开网页对话" onClick={toggle} />
         <PermissionSelect value={data.mode} change={value=>window.floating.action('mode',value)} />

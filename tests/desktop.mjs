@@ -26,7 +26,11 @@ await mkdir(evidence, { recursive: true });
 await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
 
 const recorded = [];
+let transientRequests=0,afterClickRequests=0;
 let releaseDelayedNavigation;
+let directImageCount=0, directRecoveryCount=0, directTimeoutClosed=false;
+let savedBrowserImageId, delegatedBrowserImage;
+const relayPeers=new Set();
 const gameHTML=`<canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
       <output aria-label="棋局">未落子</output><script>
       const board=document.querySelector('canvas'),ctx=board.getContext('2d');
@@ -42,30 +46,69 @@ const iframeGame=createServer((_req,res)=>{
 await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
 const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/long-page') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<!doctype html><title>长页移动测试</title><main style="height:160vh">起点</main>
+      <button style="position:fixed;top:15px;left:15px" onclick="if(event.isTrusted) hits++">记录一次</button>
+      <script>window.hits=0;window.keyHits=[];document.addEventListener('keydown',e=>{if(e.isTrusted)keyHits.push(e.key)})</script>`);
+    return;
+  }
+  if (req.url==='/vision-board') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<title>网页读图五子棋夹具</title><output>等待落子</output>
+      <canvas width="450" height="450" style="position:fixed;left:12%;top:15%;width:min(65vw,62vh);height:min(65vw,62vh)"></canvas>
+      <script>
+        const canvas=document.querySelector('canvas'),g=canvas.getContext('2d'),out=document.querySelector('output');
+        g.fillStyle='#d3a464';g.fillRect(0,0,450,450);
+        for(let i=0;i<15;i++){const p=15+30*i;g.beginPath();g.moveTo(15,p);g.lineTo(435,p);g.moveTo(p,15);g.lineTo(p,435);g.stroke();}
+        g.fillStyle='#18212a';g.beginPath();g.arc(225,225,11,0,2*Math.PI);g.fill();
+        g.fillStyle='#16e8b6';g.fillRect(308,158,14,14);
+        globalThis.boardActions={trusted:0,valid:0,verifiedCell:null};
+        canvas.addEventListener('mousedown', event=>{
+          if(!event.isTrusted)return;
+          boardActions.trusted++;
+          const rect=canvas.getBoundingClientRect();
+          const x=(event.clientX-rect.left)*450/rect.width,y=(event.clientY-rect.top)*450/rect.height;
+          if(Math.abs(x-315)>12||Math.abs(y-165)>12||boardActions.valid)return;
+          boardActions.valid++;
+          boardActions.verifiedCell=[315,165];
+          g.fillStyle='#f5f0e8';g.beginPath();g.arc(315,165,11,0,2*Math.PI);g.fill();
+          out.textContent='已收录一次白棋';
+        });
+      </script>`);
+    return;
+  }
+  if (req.url==='/relay/events') {
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
+    res.write(': ready\n\n');
+    relayPeers.add(res);
+    res.on('close',()=>relayPeers.delete(res));
+    return;
+  }
+  if (req.url==='/relay/start' && req.method==='POST') {
+    for (const peer of relayPeers) peer.write('data: start\n\n');
+    res.end('OK');
+    return;
+  }
   if (req.url==='/relay') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
-    res.end(`<title>五子棋双人测试</title><canvas width="450" height="450" aria-label="五子棋棋盘"
-       style="position:fixed;left:15px;top:4px;width:min(450px,96vh);height:min(450px,96vh)"></canvas><output>0</output>
-       <script>
-       const c=document.querySelector('canvas'),ctx=c.getContext('2d');
-       ctx.fillStyle='#e2b77b';ctx.fillRect(0,0,450,450);
-       ctx.strokeStyle='#594c32';ctx.lineWidth=1.5;
-       for(let i=0;i<15;i++) {
-         const p=22+i*29;
-         ctx.beginPath();ctx.moveTo(22,p);ctx.lineTo(428,p);ctx.moveTo(p,22);ctx.lineTo(p,428);ctx.stroke();
-       }
-       const moves=[];
-       c.addEventListener('click',e=>{
-         if(!e.isTrusted) return;
-         const r=c.getBoundingClientRect();
-         const x=Math.round(((e.clientX-r.left)*450/r.width-22)/29);
-         const y=Math.round(((e.clientY-r.top)*450/r.height-22)/29);
-         if(x<0||y<0||x>=15||y>=15||moves.includes(x+','+y))return;
-         ctx.fillStyle=moves.length%2?'#f8f8f8':'#292929';
-         ctx.beginPath();ctx.arc(22+x*29,22+y*29,12,0,Math.PI*2);ctx.fill();
-         moves.push(x+','+y);document.querySelector('output').textContent=moves.length;
-       });
-       </script>`);
+    res.end(`<title>实时键盘接力</title><button>准备接力</button><p id="signal">等待信号</p><output>0</output><script>
+      const report=document.querySelector('output'), signal=document.querySelector('#signal');
+      const ready=document.querySelector('button'), stream=new EventSource('/relay/events');
+      globalThis.relay={inputs:[],releases:[],latency:null};
+      ready.onclick=event=>{if(event.isTrusted) ready.textContent='已准备';};
+      stream.onmessage=()=>{
+        relay.started=performance.now();
+        signal.textContent='绿灯开始';
+      };
+      document.addEventListener('keydown',event=>{
+        if(!event.isTrusted||!relay.started||!['ArrowLeft','ArrowRight'].includes(event.key))return;
+        relay.latency??=performance.now()-relay.started;
+        relay.inputs.push(event.key);
+        report.textContent=relay.inputs.length;
+      });
+      document.addEventListener('keyup',event=>{if(event.isTrusted)relay.releases.push(event.key);});
+      </script>`);
     return;
   }
   if (req.url==='/fixture.mp4') {
@@ -125,13 +168,61 @@ const mock = createServer(async (req, res) => {
   for await (const part of req) chunks.push(part);
   const payload = JSON.parse(Buffer.concat(chunks));
   recorded.push(payload);
-  const prompt = payload.messages.findLast(item => item.role === 'user')?.content || '';
+  const lastUser=payload.messages.findLast(item => item.role === 'user')?.content || '';
+  const prompt=payload.stream && Array.isArray(lastUser) ?
+    payload.messages.findLast(item=>item.role==='user' && typeof item.content==='string')?.content || '' : lastUser;
+  const photo=Array.isArray(lastUser) && lastUser.find(part=>part.type==='image_url');
+  const nonstream=modelMessage=>{
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({id:'fixture-nonstream',object:'chat.completion',created:1700000000,
+      model:payload.model,choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:modelMessage}}]}));
+  };
+  if (!payload.stream && typeof prompt==='string' && prompt.includes('"当前进度"')) {
+    assert.ok(!payload.tools?.length && !payload.tool_choice);
+    const facts=JSON.parse(prompt);
+    assert.ok(facts.工具状态.length);
+    assert.ok(!prompt.includes('arguments'));
+    nonstream('我们先确认进度，再接着来。');
+    return;
+  }
+  if ((prompt==='服务临时中断' && ++transientRequests===1) ||
+      (prompt==='执行一次后断线' && payload.messages.filter(m=>m.role==='tool').length===2)) {
+    if (prompt==='执行一次后断线') afterClickRequests++;
+    res.writeHead(503,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({error:{message:'fixture service interruption'}}));
+    return;
+  }
+  if (!payload.stream && Array.isArray(prompt) && prompt.some(part=>part.text?.includes('六位数字'))) {
+    const encoded=photo.image_url.url.split(',')[1];
+    const answer=await execute(python,[path.join(root,'tests','seed_desktop.py'),'read-vision-probe',encoded],{env});
+    nonstream(answer.stdout.trim());
+    return;
+  }
+  if (!payload.stream && typeof prompt==='string' && prompt.includes('"已知结果"') && prompt.includes('"当前网页可读资料"')) {
+    const facts=JSON.parse(prompt);
+    assert.ok(!payload.tools?.length && !payload.tool_choice);
+    if (facts['用户请求']==='验证挂载读图与超时续聊') {
+      directRecoveryCount++;
+      assert.match(facts['已知结果'],/读图未在时限/);
+      assert.match(facts['当前网页可读资料'].text,/已收录一次白棋/);
+      nonstream('等你确认这一手，我们就接着玩。');
+      return;
+    }
+    nonstream('我们可以先核对眼前的局面。');
+    return;
+  }
   if (Array.isArray(prompt)) {
     assert.equal(payload.model, 'third-fixture');
     const photo=prompt.find(part=>part.type==='image_url');
     const media = prompt.find(part => part.type === 'video_url');
     const forceEmpty=prompt.some(part=>part.type==='text' && part.text.includes('合成空回包'));
     assert.ok(photo?.image_url?.url.startsWith('data:image/png;base64,') || media?.video_url?.url.startsWith('data:video/mp4;base64,'));
+    if (prompt.some(part=>part.text==='辨认已保存截图的页眉')) {
+      assert.equal(delegatedBrowserImage,undefined);
+      delegatedBrowserImage=photo.image_url.url;
+      nonstream('已核对截图页眉。');
+      return;
+    }
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ id: 'media-fixture', object: 'chat.completion', created: 1700000000,
       model: payload.model, choices: [{index:0, finish_reason:'stop',message:{role:'assistant',content:forceEmpty?'':photo?'棋盘在截图中央。':'已分析测试视频。'}}] }));
@@ -163,6 +254,147 @@ const mock = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
   };
   event({ role: 'assistant' });
+  if (prompt==='服务临时中断') {
+    event({content:'服务已经恢复。'});event({},'stop');end();return;
+  }
+  if (['普通连续调用','网页连续调用','验证轮数边界','纠正批量参数','执行一次后断线','核对滚动边界'].includes(prompt)) {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'check-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    const respond=content=>{event({content});event({},'stop');end();};
+    const batch=steps=>send('browser_task',{goal:prompt,steps});
+    const observe={action:'observe',target:'',value:''};
+    const scroll=value=>({action:'scroll',target:'',value});
+    const key=target=>({action:'key',target,value:''});
+    if (prompt==='纠正批量参数') {
+      if (!calls.length) return batch([key('ArrowLeft'),scroll('0'),observe]);
+      if (calls.length===1) {
+        assert.equal(calls[0].error.step,2);
+        assert.equal(calls[0].error.field,'value');
+        assert.equal(calls[0].error.retryable,true);
+        return batch([key('not-a-real-key'),observe]);
+      }
+      if (calls.length===2) {
+        assert.equal(calls[1].error.field,'target');
+        return batch([key('ArrowRight'),scroll('+300'),observe]);
+      }
+      const steps=calls.at(-1).data.steps;
+      assert.ok(steps[1].scrolled && steps[1].after>steps[1].before);
+      assert.ok(steps[2].viewport.scrollY>0);
+      return respond('批量修正后已经移动。');
+    }
+    if (prompt==='执行一次后断线') {
+      if (!calls.length) return send('browser_action',observe);
+      const target=calls[0].data.controls.find(item=>item.target.endsWith('记录一次')).target;
+      return send('browser_action',{action:'click',target,value:''});
+    }
+    if (prompt==='核对滚动边界') {
+      if (!calls.length) return send('browser_action',observe);
+      if (calls.length===1) return send('browser_action',scroll('1800'));
+      if (calls.length===2) {
+        assert.ok(calls[1].data.at_bottom);
+        return send('browser_action',scroll('down'));
+      }
+      assert.equal(calls[2].data.scrolled,false);
+      if (calls.length===3) return send('browser_action',observe);
+      assert.equal(calls.length,4);
+      return batch([scroll('down'),observe]);
+    }
+    if (calls.length<13 || prompt==='验证轮数边界') return send('state_query',{});
+    return respond(prompt+'通过。');
+  }
+  if (prompt==='验证截图工具分工' || prompt==='限定图片分析测试') {
+    assert.equal(photo,false);
+    const calls=payload.messages.filter(item=>item.role==='tool').map(item=>JSON.parse(item.content));
+    const steps=[
+      ['scene_capture',{source:'browser',format:'png',start:-1,end:-1,question:''}],
+      ['scene_capture',{source:'browser',format:'png',start:-1,end:-1,question:'读当前画面'}],
+      ['browser_view',{}],
+      ['browser_action',{action:'observe',target:'',value:''}],
+    ];
+    if (prompt==='限定图片分析测试') {
+      steps.splice(0,steps.length,['browser_analyze_image',{image_id:'latest',question:'辨认已保存截图的页眉'}]);
+    }
+    if (calls.length<steps.length) {
+      const [name,args]=steps[calls.length];
+      event({tool_calls:[{index:0,id:'visual-routes-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();return;
+    }
+    if (prompt==='验证截图工具分工') {
+      assert.equal(calls[0].data.vision_route,'local');
+      assert.equal(calls[0].data.vision,undefined);
+      assert.equal(calls[1].error.code,'INVALID_ARGUMENT');
+      assert.equal(calls[2].error.code,'CAPABILITY_UNVERIFIED');
+      assert.equal(calls[3].ok,true);
+      savedBrowserImageId=calls[0].data.image_id;
+      event({content:'已保存本地预览，网页结构仍可读取。'});
+    } else {
+      assert.equal(calls[0].data.vision_route,'specialist');
+      assert.equal(calls[0].data.image_id,savedBrowserImageId);
+      assert.equal(calls[0].data.image_requests,1);
+      assert.equal(calls[0].data.vision,undefined);
+      assert.equal(calls[0].data.text,'已核对截图页眉。');
+      event({content:calls[0].data.text});
+    }
+    event({},'stop');end();return;
+  }
+  if (prompt==='验证挂载读图与超时续聊') {
+    assert.equal(payload.model,'dayscom-test-model');
+    const calls=payload.messages.filter(item=>item.role==='tool').map(item=>JSON.parse(item.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'direct-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    if (calls.length===0) {
+      assert.equal(photo,false);
+      return send('browser_view',{});
+    }
+    if (calls.length===1) {
+      assert.ok(photo);
+      assert.equal(calls[0].data.vision_route,'mounted_pending');
+      directImageCount++;
+      const location=await app.evaluate(({nativeImage},url)=>{
+        const img=nativeImage.createFromDataURL(url);
+        const {width,height}=img.getSize(),pixels=img.toBitmap();
+        let sx=0,sy=0,count=0;
+        for(let y=0;y<height;y++) for(let x=0;x<width;x++){
+          const offset=(y*width+x)*4;
+          if(pixels[offset]===182 && pixels[offset+1]===232 && pixels[offset+2]===22){
+            sx+=x;sy+=y;count++;
+          }
+        }
+        return {width,height,x:Math.round(sx/count),y:Math.round(sy/count),count};
+      },photo.image_url.url);
+      assert.ok(location.count>4);
+      const {id,width,height}=calls[0].data.vision;
+      assert.equal(width,location.width);
+      assert.equal(height,location.height);
+      return send('browser_action',{action:'visual_click',target:id,value:`${location.x},${location.y}`});
+    }
+    if (calls.length===2) {
+      assert.equal(photo,false);
+      assert.equal(calls[1].data?.hit,'canvas');
+      return send('browser_action',{action:'observe',target:'',value:''});
+    }
+    if (calls.length===3) {
+      assert.equal(photo,false);
+      assert.match(calls[2].data?.text,/已收录一次白棋/);
+      return send('browser_view',{});
+    }
+    assert.equal(calls.length,4);
+    assert.ok(photo);
+    directImageCount++;
+    // Leave the second image request open. The application must time it out and close the stream.
+    res.on('close',()=>{directTimeoutClosed=true;});
+    return;
+  }
+  if (prompt==='读图超时后先聊两句') {
+    assert.equal(photo,false);
+    assert.ok(payload.messages.some(item=>item.role==='assistant' && item.content?.includes('别重复发送')));
+    event({content:'可以，我们先聊聊这局。'});event({},'stop');end();return;
+  }
   if (prompt==='创建联调日程' || prompt==='创建联调日记') {
     const kind=prompt.endsWith('日记')?'diary':'calendar';
     const finish=payload.messages.findLast(m=>m.role==='tool');
@@ -218,21 +450,23 @@ const mock = createServer(async (req, res) => {
     await new Promise(resolve=>{releaseDelayedNavigation=resolve;res.once('close',resolve);});
     releaseDelayedNavigation=null;
     if (res.destroyed) return;
-    event({tool_calls:[{index:0,id:'delayed-navigation',type:'function',function:{name:'browser_action',
-      arguments:JSON.stringify({action:'chrome_address',target:'',value:new URL('/portal',base).href})}}]});
+    event({tool_calls:[{index:0,id:'delayed-navigation',type:'function',function:{name:'browser_task',
+      arguments:JSON.stringify({goal:'打开指定网页',steps:[{action:'open',target:'',value:new URL('/portal',base).href}]})}}]});
     event({},'tool_calls');end();return;
   }
   if (prompt==='帮我打开测试网站') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     if (!calls.length) {
-      assert.equal(payload.tool_choice?.function?.name,'browser_action');
-      event({tool_calls:[{index:0,id:'open-site',type:'function',function:{name:'browser_action',
-        arguments:JSON.stringify({action:'open_observe',target:'',value:new URL('/switch-a',base).href})}}]});
+      assert.equal(payload.tool_choice?.function?.name,'browser_task');
+      event({tool_calls:[{index:0,id:'open-site',type:'function',function:{name:'browser_task',
+        arguments:JSON.stringify({goal:'打开测试网站并核对',steps:[
+          {action:'open',target:'',value:new URL('/switch-a',base).href},{action:'observe',target:'',value:''}
+        ]})}}]});
       event({},'tool_calls');end();return;
     }
     assert.equal(calls.length,1);
-    assert.equal(calls[0].data?.title,'同名页面');
-    assert.ok(calls[0].data?.observation_id);
+    assert.equal(calls[0].data?.steps[1]?.page.title,'同名页面');
+    assert.ok(calls[0].data?.steps[1]?.observed);
     event({content:'已打开测试网站。接下来想点开什么？'});event({},'stop');end();return;
   }
   if (prompt==='询问滚动') {
@@ -243,11 +477,34 @@ const mock = createServer(async (req, res) => {
         arguments:JSON.stringify(args)}}]});
       event({},'tool_calls');end();return;
     }
-    event({content:calls[1].data?.scrolled?'滚动指令已发送。':calls[1].error?.code});event({},'stop');end();return;
+    assert.equal(calls[1].data?.scrolled,false);
+    assert.equal(calls[1].data?.at_bottom,true);
+    event({content:'页面已到底，没有位移。'});event({},'stop');end();return;
   }
   if (prompt==='请点击入口试试') {
-    assert.equal(payload.tool_choice?.function?.name,'browser_action');
+    assert.equal(payload.tool_choice?.function?.name,'browser_task');
     event({content:'点进去了！看清了虚构界面。'});event({},'stop');end();return;
+  }
+  if (prompt==='陪我玩联机键盘接力') {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const send=steps=>{
+      event({tool_calls:[{index:0,id:'relay-'+calls.length,type:'function',function:{name:'browser_task',
+        arguments:JSON.stringify({goal:'联机键盘接力',steps})}}]});
+      event({},'tool_calls');end();
+    };
+    const observe={action:'observe',target:'',value:''};
+    if (!calls.length) return send([observe]);
+    if (calls.length===1) {
+      const match=/\[(\d+)\] button[^\n]*准备接力/.exec(calls[0].data?.steps[0]?.structure || '');
+      assert.ok(match,JSON.stringify(calls[0]));
+      return send([{action:'click',target:match[1],value:''},
+        {action:'wait_text',target:'绿灯开始',value:'7'},
+        {action:'key',target:'ArrowRight',value:'45'},{action:'key',target:'ArrowLeft',value:''},observe]);
+    }
+    assert.equal(calls.length,2);
+    assert.deepEqual(calls[1].data?.steps.map(step=>step.action),['click','wait_text','key','key','observe']);
+    assert.ok(calls[1].data.steps[2].input_at_ms>=calls[1].data.steps[1].event_at_ms-1);
+    event({content:'键盘接力完成。'});event({},'stop');end();return;
   }
   if (prompt==='当前屏幕情况怎么样？') {
     event({content:'我刚调用了 Browser Use 工具。我看到棋盘显示有六颗棋子。'});event({},'stop');end();return;
@@ -288,15 +545,15 @@ const mock = createServer(async (req, res) => {
   }
   if (prompt==='校验页面边界') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
-    const v=calls.at(-1)?.data?.vision;
-    if (calls.length===4) {
+    const v=calls[0]?.data?.vision;
+    if (calls.length===3) {
       assert.equal(calls[1].error.code,'PERMISSION_DENIED');
-      assert.equal(calls[3].error.code,'VISUAL_TARGET_MISS');
+      assert.equal(calls[2].error.code,'VISUAL_TARGET_MISS');
       event({content:'结束'});event({},'stop');end();return;
     }
-    const name=v?'browser_action':'scene_capture';
+    const name=v?'browser_action':'browser_view';
     const args=v?{action:'visual_click',target:v.id,value:`${Math.floor(v.width*(calls.length===1 ? .75 : .25))},${Math.floor(v.height*.5)}`}:
-      {source:'browser',format:'png',start:-1,end:-1,question:'测试可见边界'};
+      {};
     event({tool_calls:[{index:0,id:'limit-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
     event({},'tool_calls');end();return;
   }
@@ -304,11 +561,11 @@ const mock = createServer(async (req, res) => {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const vision=calls[1]?.data?.vision;
     const steps=[{action:'observe',target:'',value:''},
-      {source:'browser',format:'png',start:-1,end:-1,question:'定位开始按钮'},
+       {},
       {action:'visual_click',target:vision?.id,value:`${Math.floor(vision?.width/2)},${Math.floor(vision?.height/2)}`},
       {action:'observe',target:'',value:''}];
     if (calls.length<steps.length && calls.every(x=>x.ok)) {
-      const name=calls.length===1?'scene_capture':'browser_action';
+       const name=calls.length===1?'browser_view':'browser_action';
       event({tool_calls:[{index:0,id:'portal-'+calls.length,type:'function',function:{
         name,arguments:JSON.stringify(steps[calls.length])}}]});event({},'tool_calls');end();return;
     }
@@ -321,26 +578,22 @@ const mock = createServer(async (req, res) => {
   if (prompt==='截图落子测试' || prompt==='跨域截图落子测试') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const capture=calls[0],vision=capture?.data?.vision;
-    const frameArgs={source:'browser',format:'png',start:-1,end:-1,question:'棋盘落点位置在哪里？'};
-    if (calls.length>=3 && calls.length<=7) {
+    if (calls.length>=3 && calls.length<=5) {
       assert.equal(calls[2].error?.code,'VISUAL_TARGET_STALE');
       assert.equal(calls[1].data.frame,prompt.startsWith('跨域')?'cross_origin':'page');
-      if (calls.length>=5) assert.equal(calls[4].error?.code,'USER_TURN_REQUIRED');
-      if (calls.length>=6) assert.equal(calls[5].error?.code,'EMPTY_RESPONSE');
-      if (calls.length===7) assert.equal(calls[6].error?.code,'VISUAL_TARGET_STALE');
+      if (calls.length>=5) assert.equal(calls[4].data?.hit,'canvas');
       const fresh=calls[3]?.data?.vision;
-      const name=[3,5].includes(calls.length)?'scene_capture':'browser_action';
-      const args=calls.length===3?frameArgs:calls.length===5?{...frameArgs,question:'合成空回包'}:[4,6].includes(calls.length)?
-        {action:'visual_click',target:fresh.id,value:`${Math.floor(fresh.width/2)},${Math.floor(fresh.height/2)}`}:
-        {action:'observe',target:'',value:''};
+      const name=calls.length===3?'browser_view':calls.length===5?'browser_analyze_image':'browser_action';
+      const args=calls.length===3?{}:calls.length===5?{image_id:calls[3].data.image_id,question:'合成空回包'}:
+        {action:'visual_click',target:fresh.id,value:`${Math.floor(fresh.width/2)},${Math.floor(fresh.height/2)}`};
       event({tool_calls:[{index:0,id:'canvas-verify-'+calls.length,type:'function',function:{name,
         arguments:JSON.stringify(args)}}]});
       event({},'tool_calls');end();return;
     }
     if (!calls.length || (calls.length<3 && vision && (calls[1]?.ok ?? true))) {
-      const name=calls.length?'browser_action':'scene_capture';
+      const name=calls.length?'browser_action':'browser_view';
       const args=vision?{action:'canvas_click',target:vision.id,value:`${Math.floor(vision.width/2)},${Math.floor(vision.height/2)}`}:
-        {source:'browser',format:'png',start:-1,end:-1,question:'棋盘落点位置在哪里？'};
+        {};
       event({tool_calls:[{index:0,id:'canvas-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
       event({},'tool_calls');end();return;
     }
@@ -544,9 +797,14 @@ try {
   await page.getByLabel('图片理解默认模型').selectOption({ label: '备用模型 · 本机联调服务 · API · 待确认能力' });
   await show('已保存图片理解默认模型。');
   await get('高级').click();
-  await page.getByLabel('浏览器工具轮数上限').fill('2000');
+  const turnLimit=page.getByLabel('对话与工具轮数上限');
+  assert.equal(await turnLimit.inputValue(),'2000');
+  await turnLimit.fill('14');
   await get('保存高级设置').click();
-  await show('已保存浏览器轮数上限。');
+  await show('已保存对话与工具轮数上限。');
+  await get('模型与用途').click();
+  await get('高级').click();
+  assert.equal(await turnLimit.inputValue(),'14');
   await get('关闭').click();
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
@@ -578,6 +836,16 @@ try {
   assert.equal(await page.getByRole('article').count(), 0);
   await typeSend('你好，DaysCom');
   await show('已收到。这是桌面联调。');
+  await typeSend('普通连续调用');
+  await show('普通连续调用通过。');
+  await typeSend('验证轮数边界');
+  await show('我们先确认进度，再接着来。');
+  const capped=page.getByRole('article',{name:'DaysCom',exact:true}).last();
+  assert.equal(await capped.locator('details').count(),14);
+  assert.match(await capped.innerText(),/已用完设置的 14 轮/);
+  await typeSend('服务临时中断');
+  await show('服务已经恢复。');
+  assert.equal(transientRequests,2);
   await get('模型 · 对话默认').click();
   await get('快速模型 本机联调服务').click();
   await get('模型 · 快速模型').waitFor();
@@ -871,9 +1139,9 @@ try {
   assert.ok(web);
   assert.equal(await web.evaluate(() => typeof window.desktop), 'undefined');
   await web.getByLabel('示例表单').fill('浏览器输入');
+  await page.getByLabel('AI 阅读界面').selectOption('viewport');
   await get('打开网页对话').click();
   await page.getByRole('dialog', { name:'选择浏览器会话' }).getByRole('button', { name: '界面和工具联调' }).click();
-  await page.getByLabel('AI 阅读界面').click();
   await app.evaluate(({dialog})=>{global.approvalTitles=[];dialog.showMessageBox=async(_owner,details)=>{
     global.approvalTitles.push(details.title || details.message);return {response:1};};});
   await page.getByLabel('Browser Use · 操作网页').click();
@@ -1007,10 +1275,42 @@ try {
   assert.ok(!recorded.filter(entry=>entry.messages.at(-1)?.content==='遮盖副本测试')
     .some(entry=>JSON.stringify(entry.messages).includes('image_url')));
   await popup.getByRole('button',{name:'收起图片 · 已遮盖 · 本机图片'}).click();
+  const imageRequests=()=>recorded.filter(entry=>entry.messages.some(message=>
+    Array.isArray(message.content) && message.content.some(part=>part.type==='image_url'))).length;
+  const imagesBeforeRoutes=imageRequests();
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('验证截图工具分工');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText('已保存本地预览，网页结构仍可读取。',{exact:true}).waitFor();
+  assert.equal(imageRequests(),imagesBeforeRoutes);
+  const routingTurn=popup.locator('article').last();
+  await routingTurn.getByText('保存网页截图',{exact:false}).first().waitFor();
+  assert.equal(await routingTurn.getByRole('button',{name:/查看素材 · 网页 · 可见截图/}).count(),1);
+  await routingTurn.getByRole('button',{name:/查看素材 · 网页 · 可见截图/}).click();
+  const routeImage=routingTurn.locator('.evidence-image img');
+  await routeImage.waitFor();
+  const savedBrowserImage=await routeImage.getAttribute('src');
+  await routingTurn.getByRole('button',{name:/收起图片 · 网页/}).click();
+  await popup.getByRole('textbox',{name:'网页对话消息'}).fill('限定图片分析测试');
+  await popup.getByRole('button',{name:'发送网页消息'}).click();
+  await popup.getByText('已核对截图页眉。',{exact:true}).waitFor();
+  assert.equal(imageRequests(),imagesBeforeRoutes+1);
+  assert.equal(delegatedBrowserImage,savedBrowserImage);
+  await popup.locator('article').last().getByText('委派网页图片分析',{exact:false}).first().waitFor();
+  await popup.screenshot({path:path.join(evidence,'browser-visual-routes.png')});
+  console.log('Local screenshot and unavailable direct read sent no images. An explicit later request used the exact stored PNG once.');
+  await get('设置').click();
+  await get('模型与用途').click();
+  await show('「图片理解」用于明确委派的读图任务，例如辨认已保存截图上的文字。网页直读不可用时，程序不会自动委派。');
+  await page.getByLabel('网页直接读图模型').selectOption({label:'对话默认 · 本机联调服务 · 手工'});
+  await get('验证网页直接读图').click();
+  await show('已验证挂载模型可直接读网页画面。');
+  await get('关闭').click();
+  if (popup.isClosed()) popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
+    await app.waitForEvent('window',{predicate:w=>w!==page});
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await popup.getByText(/先前已发送点击，但最后一次点击未完成/).first().waitFor();
-  await web.getByText('已落子 1',{exact:true}).waitFor();
+  await popup.getByText(/先前的网页输入已发送/).first().waitFor();
+  await web.getByText('已落子 2',{exact:true}).waitFor();
   const addressInput=page.getByRole('textbox',{name:'网址或搜索词'});
   await addressInput.fill(new URL('/portal',base).href);
   await addressInput.press('Enter');
@@ -1027,8 +1327,8 @@ try {
   assert.equal(await web.locator('iframe').evaluate(node=>node.contentDocument===null),true);
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('跨域截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await popup.getByText(/先前已发送点击，但最后一次点击未完成/).nth(1).waitFor();
-  await web.frameLocator('iframe').getByText('已落子 1',{exact:true}).waitFor();
+  await popup.getByText(/先前的网页输入已发送/).nth(1).waitFor();
+  await web.frameLocator('iframe').getByText('已落子 2',{exact:true}).waitFor();
   await addressInput.fill(new URL('/example',base).href);
   await addressInput.press('Enter');
   await show('本机试验页面');
@@ -1041,7 +1341,7 @@ try {
   await page.getByRole('dialog',{name:'确认工具操作'}).waitFor({state:'hidden'});
   popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
     await app.waitForEvent('window',{predicate:w=>w!==page});
-  await popup.getByText('滚动指令已发送。',{exact:true}).waitFor();
+  await popup.getByText('页面已到底，没有位移。',{exact:true}).waitFor();
   await popup.getByRole('textbox', {name:'网页对话消息'}).fill('浏览器截图素材');
   await popup.getByRole('button', {name:'发送网页消息'}).click();
   await show('提取本地素材');
@@ -1083,6 +1383,26 @@ try {
     await popup.getByRole('textbox',{name:'网页对话消息'}).fill(text);
     await popup.getByRole('button',{name:'发送网页消息'}).click();
   };
+  await addressInput.fill(new URL('/long-page',base).href);
+  await addressInput.press('Enter');
+  await show('长页移动测试');
+  const longPage=app.context().pages().find(w=>w.url().endsWith('/long-page'));
+  await popupSend('网页连续调用');
+  await popup.getByText('网页连续调用通过。',{exact:true}).waitFor();
+  await popupSend('纠正批量参数');
+  await popup.getByText('批量修正后已经移动。',{exact:true}).waitFor({timeout:25000});
+  assert.deepEqual(await longPage.evaluate(()=>keyHits),['ArrowRight']);
+  const corrected=popup.locator('article').last();
+  await corrected.locator('summary').first().click();
+  await corrected.locator('p').filter({hasText:'第 2 步 value 有误'}).waitFor();
+  await popup.screenshot({path:path.join(evidence,'browser-correction.png')});
+  await popupSend('核对滚动边界');
+  await popup.getByText(/连续同向滚动没有带来位移/).waitFor({timeout:20000});
+  await popupSend('执行一次后断线');
+  await popup.locator('article').last().getByText('我们先确认进度，再接着来。',{exact:true}).waitFor();
+  assert.equal(afterClickRequests,1);
+  assert.equal(await longPage.evaluate(()=>hits),1);
+  console.log('14-turn ceiling, recovery after 503, corrected browser batch and zero-motion handling passed. One trusted click.');
   await get('新建标签页').click();
   await popupSend('帮我打开测试网站');
   await popup.getByText('已打开测试网站。接下来想点开什么？',{exact:true}).waitFor();
@@ -1128,44 +1448,46 @@ try {
   assert.match(await addressInput.inputValue(),/\/switch-a$/);
   await addressInput.fill(new URL('/relay',base).href);
   await addressInput.press('Enter');
-  await show('五子棋双人测试');
-  const board=app.context().pages().find(w=>w.url().endsWith('/relay'));
-  await board.locator('canvas').waitFor();
+  await show('实时键盘接力');
+  const relay=app.context().pages().find(w=>w.url().endsWith('/relay'));
+  await relay.getByRole('button',{name:'准备接力'}).waitFor();
+  await popupSend('陪我玩联机键盘接力');
+  await relay.getByRole('button',{name:'已准备'}).waitFor();
+  await popup.getByText(/等待网页信号/).waitFor();
+  assert.ok(relayPeers.size>0);
   const count=recorded.length;
-  await popupSend('我自己找了一个网站，你跟我一起玩吧，你先下');
-  const moves=board.locator('output');
-  const waitCount=async n=>board.waitForFunction(n=>document.querySelector('output').textContent===String(n),n,{timeout:10000});
-  await waitCount(1);
-  for (let i=0;i<3;i++) {
-    await popup.getByText(/等待你操作网页/).waitFor({timeout:5000});
-    await new Promise(r=>setTimeout(r,220));
-    const box=await board.locator('canvas').boundingBox();
-    await board.mouse.click(box.x+box.width*(22+i*29)/450,box.y+box.height*(22+29)/450);
-    await waitCount(3+i*2);
-  }
-  await popup.getByText(/四手上限/).waitFor({timeout:5000});
-  assert.equal(await moves.textContent(),'7');
+  await new Promise(resolve=>setTimeout(resolve,200));
   assert.equal(recorded.length,count);
-  await popupSend('你没有调用工具啊');
-  await popup.getByText(/当前棋盘有 4 枚黑子、3 枚白子/).waitFor();
-  assert.equal(await moves.textContent(),'7');
-  await popup.screenshot({path:path.join(evidence,'board-handoff.png')});
-  await popupSend('你继续');
-  await popup.getByText(/等待你操作网页/).waitFor({timeout:5000});
-  assert.equal(await moves.textContent(),'7');
-  await popup.getByRole('button',{name:'停止网页对话回复'}).click();
-  await popup.getByText(/等待你操作网页/).waitFor({state:'hidden'});
-  await popup.getByText(/本轮已停止/).waitFor();
-  // A tab switch changes the browser generation without replacing the game document.
-  await page.locator('.web-tab button[title="同名页面"]').first().click();
-  await page.locator('.web-tab button[title="五子棋双人测试"]').click();
-  const box=await board.locator('canvas').boundingBox();
-  await board.mouse.click(box.x+box.width*(22+4*29)/450,box.y+box.height*(22+29)/450);
-  await waitCount(8);
-  await popupSend('我点完啦');
-  await waitCount(9);
-  await popup.getByText(/棋盘上已出现连五/).waitFor({timeout:5000});
-  assert.equal(recorded.length,count);
+  const signal=await fetch(new URL('/relay/start',base),{method:'POST'});
+  assert.equal(signal.status,200);
+  await popup.getByText('键盘接力完成。',{exact:true}).waitFor();
+  const relayResult=await relay.evaluate(()=>globalThis.relay);
+  assert.deepEqual(relayResult.inputs,['ArrowRight','ArrowLeft']);
+  assert.deepEqual(relayResult.releases,['ArrowRight','ArrowLeft']);
+  assert.ok(relayResult.latency<700,`local relay reaction took ${relayResult.latency} ms`);
+  console.log(`Browser Use local relay reaction ${Math.round(relayResult.latency)} ms, 2 trusted key presses and releases`);
+  await popup.screenshot({path:path.join(evidence,'browser-relay.png')});
+  await addressInput.fill(new URL('/vision-board',base).href);
+  await addressInput.press('Enter');
+  await show('网页读图五子棋夹具');
+  const visualBoard=app.context().pages().find(w=>w.url().endsWith('/vision-board'));
+  await visualBoard.locator('canvas').waitFor();
+  await popupSend('验证挂载读图与超时续聊');
+  await visualBoard.getByText('已收录一次白棋').waitFor({timeout:15000});
+  await popup.getByText(/等你确认这一手，我们就接着玩。/).waitFor({timeout:55000});
+  assert.deepEqual(await visualBoard.evaluate(()=>globalThis.boardActions),{trusted:1,valid:1,verifiedCell:[315,165]});
+  assert.equal(directImageCount,2);
+  assert.equal(directRecoveryCount,1);
+  assert.equal(directTimeoutClosed,true);
+  const timeoutRound=popup.locator('article').last();
+  assert.equal(await timeoutRound.getByRole('button',{name:/查看素材 · 网页 · 可见截图/}).count(),2);
+  await timeoutRound.locator('details').filter({hasText:'挂载模型读图'}).last().locator('summary').click();
+  await timeoutRound.getByText('VISION_TIMEOUT · 失败',{exact:true}).waitFor();
+  await popup.screenshot({path:path.join(evidence,'browser-vision-recovery.png')});
+  await popupSend('读图超时后先聊两句');
+  await popup.getByText('可以，我们先聊聊这局。',{exact:true}).waitFor();
+  assert.equal(await visualBoard.evaluate(()=>globalThis.boardActions.trusted),1);
+  console.log('Mounted Chat Completions model received two actual PNG frames; timed out on the second, continued with no tools, and the canvas received exactly one click.');
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await addressInput.fill(new URL('/example',base).href);
@@ -1332,6 +1654,7 @@ try {
   if (page && !page.isClosed()) {
     await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});
     console.error((await page.locator('main').innerText().catch(() => '')).slice(-1500));
+    console.error('Visible alerts:',await page.getByRole('alert').allTextContents().catch(()=>[]));
     console.error('Renderer exceptions:', problems);
     console.error('PDF controls:', await page.locator('.reader-pane').textContent({ timeout: 1000 }).catch(() => 'missing'));
   }

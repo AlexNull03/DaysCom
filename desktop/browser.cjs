@@ -49,11 +49,13 @@ class Browser {
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT);`);
     this.settings = { engine: 'Bing', custom: '', home: '', zoom: 100,
       ...Object.fromEntries(this.db.prepare('SELECT name,value FROM settings').all().map(row => [row.name, row.value])) };
+    const scope=this.settings.share_scope;
+    this.control.shareScope=['none','viewport','page'].includes(scope) ? scope :
+      this.settings.ai_read==='on' ? 'viewport' : 'none';
+    if (this.settings.ai_control==='on') this.control.state='running';
     delete this.settings.ai_read;
     delete this.settings.ai_control;
-    const preference = key => this.db.prepare('SELECT value FROM settings WHERE name=?').get(key)?.value==='on';
-    this.control.read = preference('ai_read');
-    if (preference('ai_control')) this.control.state='running';
+    delete this.settings.share_scope;
     this.download = (event, item, sender) => {
       if (![...this.tabs.values()].some(tab => tab.view.webContents === sender) || !safeURL(item.getURL())) {
         event.preventDefault(); return;
@@ -75,6 +77,7 @@ class Browser {
   }
 
   publish() {
+    this.control.framework.reconcile();
     if (!this.disposed) {
       this.revision++;
       this.notify(this.snapshot());
@@ -83,7 +86,8 @@ class Browser {
   }
 
   snapshot() {
-    return { revision:this.revision, current: this.id, control: this.control.state, read: this.control.read, pageReadable:Boolean(this.control.grant()?.read),
+    return { revision:this.revision, current: this.id, control: this.control.state, shareScope: this.control.shareScope,
+      pageReadable:Boolean(this.control.grant()?.read),
       aiActive: Boolean(this.control.runId), lastRead:this.control.lastRead, settings: this.settings,
       tabs: [...this.tabs.values()].map(({ id, view, error, url }) => {
         const wc = view.webContents;
@@ -151,6 +155,7 @@ class Browser {
       this.publish();
     });
     wc.on('before-input-event', (event, input) => {
+      this.control.session.input(wc,input);
       if (input.type !== 'keyDown' || !input.control || !['l','k','t','w'].includes(input.key.toLowerCase())) return;
       event.preventDefault();
       this.window.webContents.focus();
@@ -295,10 +300,10 @@ class Browser {
       case 'close': this.close(args.id); break;
       case 'select': if (this.tabs.has(args.id) && args.id !== this.id) { this.id = args.id; this.resetGrant('tab_switched'); } break;
       case 'control': {
-        this.control.change(args.command);
-        if (['start','stop','read','disable'].includes(args.command)) {
+        this.control.change(args.command,args.scope);
+        if (['start','stop','share_scope','disable'].includes(args.command)) {
           const save=this.db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)');
-          save.run('ai_read',this.control.read?'on':'off');
+          save.run('share_scope',this.control.shareScope);
           save.run('ai_control',this.control.state==='idle'?'off':'on');
         }
         break;
@@ -361,6 +366,7 @@ class Browser {
     for (const row of this.downloads.values()) if (row.state === 'progressing') row.item.cancel();
     this.bounds = null;
     for (const id of this.tabs.keys()) this.close(id);
+    this.control.framework.release();
     if (this.offscreenWindow && !this.offscreenWindow.isDestroyed()) this.offscreenWindow.destroy();
     this.db.close();
   }

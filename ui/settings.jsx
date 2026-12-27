@@ -30,18 +30,18 @@ export default function Settings({ state, call, refresh, close, initial, focusPu
 }
 
 function Advanced({state,call,refresh}) {
-  const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 12);
+  const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 2000);
   const [problem,fail]=useState(''),[saved,setSaved]=useState(false);
   return <form className="settings-fields" onSubmit={async e=>{
     e.preventDefault(); fail('');setSaved(false);
     try {await call('advanced.save',{browser_turns:Number(limit)});await refresh();setSaved(true);}
     catch(error){fail(error.message);}
   }}>
-    <label>浏览器工具轮数上限<input required type="number" min="8" max="2000" step="1" value={limit}
+    <label>对话与工具轮数上限<input required type="number" min="8" max="2000" step="1" value={limit}
       onChange={e=>{setLimit(e.target.value);setSaved(false);}}/></label>
-    <p className="muted">对新一轮挂载浏览器的对话生效。上限 2000，不保证每轮达到；最长 30 分钟，模型上下文和计费限制仍适用，可随时停止。</p>
+    <p className="muted">普通和网页对话共用，每条新消息默认 2000 轮，可设为 8–2000。每次主模型回复或决定调用工具算一轮，一轮可执行多个动作。长任务可能增加费用，仍受模型上下文和服务限制，可随时停止。</p>
     <button className="button button--primary" type="submit">保存高级设置</button>
-    {saved && <p className="text-ok" role="status">已保存浏览器轮数上限。</p>}
+    {saved && <p className="text-ok" role="status">已保存对话与工具轮数上限。</p>}
     <ErrorNotice message={problem}/>
   </form>;
 }
@@ -51,6 +51,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
   const [feedback, setFeedback] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [visionModel, setVisionModel] = useState(state.selected_model || state.purposes?.chat || '');
   const catalog = state.models.filter(model =>
     [modelLabel(model), model.remote_id, state.providers.find(p => p.id === model.provider_id)?.name]
       .some(value => value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
@@ -85,6 +86,23 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
     finally { setBusy(false); }
   }
 
+  async function verifyVision(enabled) {
+    const model=state.models.find(row=>row.id===visionModel);
+    if (!model || busy) return;
+    setFeedback('');
+    setProblem('');
+    setBusy(true);
+    try {
+      if (enabled && !await window.desktop.confirm('验证挂载模型读图', `给 ${modelLabel(model)} 发一张合成测试图？`,
+        '仅发送含随机数字的测试图，可能产生一次模型调用费用。验证通过后，该模型可在网页会话中直接接收授权的画面。')) return;
+      await call('model.browser_vision',{id:model.id,enabled,confirmed:enabled});
+      await refresh();
+      setFeedback(enabled?'已验证挂载模型可直接读网页画面。':'已停用此模型的网页直接读图。');
+    } catch (error) { setProblem(error.message); }
+    finally { setBusy(false); }
+  }
+  const currentVision=state.models.find(row=>row.id===visionModel);
+
   return <div className="settings-fields">
     <p className="muted">为不同任务选择默认模型。聊天输入框可以临时切换，对默认设置没有影响。</p>
     <label>搜索模型目录<input value={query} onChange={e => setQuery(e.target.value)} placeholder="展示名、供应商或 API 标识" /></label>
@@ -111,6 +129,23 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
         </select>
       </label>;
     })}
+    <p className="muted">普通网页截图只保存本地。网页结构够用时优先读取结构，游戏或视频需要辨认当前画面时由挂载模型直接看图。</p>
+    <p className="muted">「图片理解」用于明确委派的读图任务，例如辨认已保存截图上的文字。网页直读不可用时，程序不会自动委派。</p>
+    {state.models.length>0 && <div className="settings-fields">
+      <label>网页直接读图模型
+        <select value={visionModel} disabled={busy} onChange={event=>setVisionModel(event.target.value)}>
+          <option value="">选择待验证模型</option>
+          {state.models.map(model=><option key={model.id} value={model.id}>{label(model)}{model.browser_vision?' · 已验证':''}</option>)}
+        </select>
+      </label>
+      <div className="button-line">
+        <button className="button" type="button" disabled={busy || !currentVision}
+          onClick={()=>verifyVision(true)}>验证网页直接读图</button>
+        {currentVision?.browser_vision && <button className="button" type="button" disabled={busy}
+          onClick={()=>verifyVision(false)}>停用直接读图</button>}
+      </div>
+      <p className="muted">验证会发送一张含随机数字的合成图。网页直接读图要求验证通过的模型正在当前挂载会话中使用。</p>
+    </div>}
     <p className="muted">PDF 可用 Responses、OpenRouter 或百炼兼容接口。你可以选任意已录入的百炼模型并声明它支持 PDF；实际以该模型和端点返回为准。看版式或文字乱码时，选页导出 PNG，使用「图片理解」模型。</p>
     <p className="muted">百炼可选 Qwen4-Max 进行实时联网和视频理解。其他模型如不返回搜索来源，应用会提示更换模型或另配检索服务。</p>
     <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>

@@ -5,13 +5,17 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+import httpx2
+from openai import AsyncOpenAI
+from agents import Agent, RunConfig, Runner
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
-from dayscom.board_play import choose_cell, requested_play, store_board, load_board
 from dayscom.browser_evidence import BrowserEvidence, browser_history
+from dayscom.browser_vision import BrowserResponsesModel, BrowserVision, Frame, vision_sample
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
-from dayscom.tools import ToolContext, page_selection, build_tools, DELEGATES
+from dayscom.tools import DEFINITIONS, ToolContext, page_selection, build_tools, DELEGATES
 from dayscom.errors import Failure
 from dayscom.pdf_text import suspect_text
 
@@ -36,12 +40,11 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
             dict(role="user", body="你继续", config=None),
         ]
         self.assertEqual([m["content"] for m in browser_history(history)], [history[0]["body"], history[2]["body"]])
-        evidence = BrowserEvidence("你继续", "free")
-        self.assertIn("没有可核实的落子", evidence.answer("黑棋已落子 H7"))
+        evidence = BrowserEvidence("继续打开游戏", "free")
+        self.assertIn("没有可核实的点击记录", evidence.answer("我点进去了"))
         self.assertIn("没有取得当前页面", evidence.answer("我看到棋盘显示六颗棋子"))
         evidence.record("browser", {"action":"canvas_click"}, "OK", {"hit":"canvas"})
-        evidence.record("browser", {"action":"observe"}, "OK", {"tab_id":"a"})
-        self.assertIn("没有核实", evidence.answer("黑棋已落子 H7"))
+        self.assertIn("无法确认结果", evidence.answer("我点进去了"))
 
     def test_browser_stops_duplicate_observations_and_keeps_partial_progress(self):
         evidence=BrowserEvidence("核查网页","free")
@@ -63,49 +66,203 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         evidence.record("browser", {"action":"observe"}, "OK", {"tab_id":"a"})
         self.assertEqual(evidence.recovery, "INVALID_ARGUMENT")
         self.assertFalse(evidence.retry_blocked)
-        evidence.record("browser", {"action":"canvas_click"}, "USER_TURN_REQUIRED")
+        evidence.record("browser", {"action":"canvas_click"}, "BROWSER_PAUSED")
         self.assertTrue(evidence.retry_blocked)
         self.assertEqual(evidence.recovery, "")
-        self.assertIn("等用户", evidence.answer("已经点了"))
+        self.assertIn("已暂停", evidence.answer("已经点了"))
 
-    def test_board_invitation_and_chosen_cell(self):
-        self.assertTrue(requested_play("你继续", ["陪我一起玩五子棋吧"]))
-        self.assertFalse(requested_play("你继续", ["陪我一起玩五子棋吧", "先不玩"]))
-        self.assertFalse(requested_play("为什么不继续下？", ["陪我一起玩五子棋吧"]))
-        self.assertEqual(choose_cell({"black":[], "white":[], "next":"black"}), "H8")
-        board={"black":["A1","B1","C1","D1"], "white":["A4","B4","C4","D4"], "next":"black"}
-        self.assertEqual(choose_cell(board), "E1")
+    def test_browser_task_preserves_completed_steps_and_current_result(self):
+        evidence=BrowserEvidence("点击开始","free")
+        evidence.record("browser_task",{},"OK",{"steps":[
+            {"action":"click","sent":True},{"action":"observe","observed":True,"page":{"tab_id":"same"}}
+        ]})
+        self.assertEqual(evidence.answer("我点进去了"),"我点进去了")
+        self.assertTrue(evidence.observed)
+        evidence.record("browser_task",{},"OK",{"steps":[{"action":"key","sent":True}],"reason":"RESULT_UNKNOWN"})
+        self.assertTrue(evidence.retry_blocked)
+        self.assertFalse(evidence.observed)
+        self.assertTrue(evidence.stop_reason)
 
-    def test_board_session_store_is_per_conversation_and_can_reopen(self):
-        board={"tab_id":"tab", "document_id":"document", "black":["H8"], "white":["I9"]}
-        store_board(self.app.storage,self.cid,board,"black",pending="H7")
-        expected={**board,"side":"black","pending":"H7"}
-        profile=self.app.storage.current
-        self.app.storage.activate(profile)
-        self.addCleanup(self.app.storage.db.close)
-        self.assertEqual(load_board(self.app.storage,self.cid),expected)
-        self.assertIsNone(load_board(self.app.storage,self.app.conversation_new({})["id"]))
-        self.assertTrue(requested_play("我点完啦",[],active=True))
-        self.assertTrue(requested_play("就在我打开的这个界面下",["找一个我们两个可以下五子棋的网站"]))
-        self.assertFalse(requested_play("陪我一起玩数独",[],title="数独"))
+    async def test_browser_task_rejects_malformed_steps_before_dispatch(self):
+        context=SimpleNamespace(web={"chrome":True},mode="free",run_id="fixture")
+        run=self.app.tools.browser_tasks.run
+        for steps in ([],[{"action":"execute","target":"","value":""}],[{"action":"observe","target":1,"value":""}]):
+            with self.assertRaises(Failure) as error:
+                await run(context,{"steps":steps,"goal":"浏览器任务"},"trace")
+            self.assertEqual(error.exception.code,"INVALID_ARGUMENT")
+        self.assertEqual(self.events,[])
 
     async def test_identical_browser_pixels_reuse_only_the_same_question(self):
         media={"model":"fixture"}
-        page={"tab_id":"test","sequence":1}
         context=SimpleNamespace(run_id="browser")
         with patch.object(self.app,"extensions_media",new_callable=AsyncMock) as analyze:
             analyze.return_value={"text":"看到了按钮"}
-            one=await self.app.tools.analyze_browser_image(context,media,page,"pixels","按钮在哪里")
+            one=await self.app.tools.analyze_browser_image(context,media,"pixels","按钮在哪里")
             self.assertIn("analysis_ms",one)
-            two=await self.app.tools.analyze_browser_image(context,media,page,"pixels","按钮在哪里")
+            two=await self.app.tools.analyze_browser_image(context,media,"pixels","按钮在哪里")
             self.assertEqual(two["analysis_ms"],0)
             self.assertTrue(two["reused"])
-            await self.app.tools.analyze_browser_image(context,media,page,"pixels","标题是什么")
+            await self.app.tools.analyze_browser_image(context,media,"pixels","标题是什么")
             with self.assertRaises(Failure) as error:
-                await self.app.tools.analyze_browser_image(context,media,page,"pixels","背景是什么")
+                await self.app.tools.analyze_browser_image(context,media,"pixels","背景是什么")
             self.assertEqual(error.exception.code,"IMAGE_UNCHANGED")
-            await self.app.tools.analyze_browser_image(context,media,{**page,"sequence":2},"pixels","背景是什么")
+            await self.app.tools.analyze_browser_image(context,media,"changed-pixels","背景是什么")
             self.assertEqual(analyze.await_count,3)
+
+    async def test_specialist_timeout_retains_frame_and_refuses_replaying_browser_input(self):
+        evidence=BrowserEvidence("陪我玩","free")
+        evidence.record("browser",{"action":"visual_click"},"OK",{"verified":False})
+        context=ToolContext(self.app,"trial","free",False,{},None,"chat",self.app.epoch,
+            web={"id":"tab","read":True,"chrome":True},conversation=self.cid,timeline=Timeline(),browser_evidence=evidence)
+        image="e"*32+".png"
+        context.timeline.append("evidence",key=image,text="网页 · 可见截图")
+        artifact={"path":"browser.png","digest":"pixels"}
+        tools=self.app.tools
+        specialist=next(item for item in DEFINITIONS if item.name=="browser_analyze_image")
+        action=next(item for item in DEFINITIONS if item.name=="browser_action")
+        with (patch.object(self.app,"tool_run_active",return_value=True),
+              patch.object(self.app,"resolve_purpose",return_value=({"id":"vision"},{"base_url":"https://example.com/v1"})),
+              patch.object(tools,"prepared",new=AsyncMock(return_value=artifact)),
+              patch.object(tools,"browser_checkpoint",new=AsyncMock()) as host,
+              patch.object(self.app,"extensions_media",new=AsyncMock(side_effect=TimeoutError)),
+              patch.object(tools,"browser_rpc",new=AsyncMock()) as rpc):
+            result=await tools.invoke(context,specialist,{"image_id":image,"question":"确认截图上的文字"})
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["error"]["code"],"VISION_TIMEOUT")
+            self.assertEqual(result["data"]["image_id"],image)
+            self.assertEqual(result["data"]["vision_route"],"specialist_timeout")
+            self.assertNotIn("vision",result["data"])
+            self.assertEqual(evidence.reply_only,"VISION_TIMEOUT")
+            self.assertIn("先前的网页输入已发送",evidence.recovery_summary())
+            self.assertTrue(any(block["kind"]=="evidence" for block in context.timeline.blocks))
+            host.assert_awaited_once()
+            replay=await tools.invoke(context,action,{"action":"visual_click","target":"old","value":"40,40"})
+            self.assertEqual(replay["error"]["code"],"PERMISSION_DENIED")
+            rpc.assert_not_awaited()
+
+    async def test_browser_visual_tools_keep_capture_local_and_require_explicit_analysis(self):
+        evidence=BrowserEvidence("看网页", "free")
+        context=ToolContext(self.app,"trial","free",False,{},None,"chat",self.app.epoch,
+            web={"id":"tab","read":True},conversation=self.cid,timeline=Timeline(),browser_evidence=evidence)
+        image="f"*32+".png"
+        page={"tab_id":"tab","sequence":1,"captured_at":"time"}
+        artifact={"page":page,"path":"frame.png","evidence":image,"digest":"pixels"}
+        tools=self.app.tools
+        definitions={item.name:item for item in DEFINITIONS}
+        settings=({"id":"vision"},{"base_url":"https://example.com/v1"})
+        other=self.app.conversation_new({})["id"]
+        foreign_image="a"*32+".png"
+        foreign=Timeline()
+        foreign.append("evidence",key=foreign_image,text="网页 · 可见截图")
+        with self.app.storage.db as db:
+            db.execute("INSERT INTO message VALUES(?,?,?,?,?,?,?)",
+                       ("other-answer",other,1,"assistant","", "completed","time"))
+            foreign.save(db,"other-answer")
+        self.assertIsNone(tools.saved_browser_image(context,"latest"))
+        with (patch.object(self.app,"tool_run_active",return_value=True),
+              patch.object(self.app,"resolve_purpose",return_value=settings) as purpose,
+              patch.object(tools,"prepared",new=AsyncMock(return_value=artifact)) as prepare,
+              patch.object(tools,"browser_checkpoint",new=AsyncMock()),
+              patch.object(self.app,"extensions_media",new=AsyncMock(return_value={"text":"独立分析"})) as model):
+            invalid=await tools.invoke(context,definitions["scene_capture"],
+                                       {"source":"browser","format":"png","start":-1,"end":-1,"question":"描述画面"})
+            self.assertEqual(invalid["error"]["code"],"INVALID_ARGUMENT")
+            unavailable=await tools.invoke(context,definitions["browser_view"],{})
+            self.assertEqual(unavailable["error"]["code"],"CAPABILITY_UNVERIFIED")
+            self.assertFalse(evidence.reply_only)
+            prepare.assert_not_awaited()
+            evidence.record("browser",{"action":"observe"},"OK",{"title":"当前网页"})
+            self.assertEqual(evidence.answer("当前网页可读。"),"当前网页可读。")
+            shot=await tools.invoke(context,definitions["scene_capture"],
+                                    {"source":"browser","format":"png","start":-1,"end":-1,"question":""})
+            self.assertEqual(shot["data"]["image_id"],image)
+            self.assertEqual(shot["data"]["vision_route"],"local")
+            self.assertNotIn("vision",shot["data"])
+            purpose.assert_not_called()
+            model.assert_not_awaited()
+            without_model=ToolContext(self.app,"unconfigured","free",False,{},None,"chat",self.app.epoch,
+                web=context.web,conversation=self.cid,timeline=context.timeline)
+            purpose.side_effect=Failure("CONFIG_REQUIRED","请配置图片理解。")
+            unconfigured=await tools.invoke(without_model,definitions["browser_analyze_image"],
+                                            {"image_id":"latest","question":"读标题"})
+            self.assertEqual(unconfigured["error"]["code"],"CONFIG_REQUIRED")
+            self.assertEqual(unconfigured["data"]["image_id"],image)
+            model.assert_not_awaited()
+            purpose.side_effect=None
+            result=await tools.invoke(context,definitions["browser_analyze_image"],{"image_id":image,"question":"读标题"})
+            self.assertEqual(result["data"]["text"],"独立分析")
+            self.assertEqual(result["data"]["image_requests"],1)
+            self.assertNotIn("vision",result["data"])
+            self.assertFalse(evidence.analyzed)
+            denied=await tools.invoke(context,definitions["browser_analyze_image"],
+                                      {"image_id":foreign_image,"question":"读标题"})
+            self.assertEqual(denied["error"]["code"],"MEDIA_UNAVAILABLE")
+            model.assert_awaited_once_with({"kind":"image","model":"vision","endpoint":"https://example.com/v1",
+                                            "path":"frame.png","question":"读标题"})
+            media=[event for event in self.events if event.get("event")=="media.request"]
+            self.assertEqual([event["source"] for event in media],["browser","browser_image"])
+            self.assertFalse(media[0]["visual"])
+
+    async def test_browser_recovery_keeps_local_progress_when_main_model_fails(self):
+        evidence=BrowserEvidence("继续共同游戏","free")
+        evidence.dispatched=True
+        evidence.prepare_reply("VISION_TIMEOUT",preview=True)
+        context=ToolContext(self.app,"recovery","free",False,{},None,"chat",self.app.epoch,
+            web={"read":True},browser_evidence=evidence,timeline=Timeline())
+        with (patch.object(self.app,"page_tool",new=AsyncMock(return_value={"data":{"text":"当前可读资料"}})) as observe,
+              patch("dayscom.application.Runner.run",new=AsyncMock(side_effect=TimeoutError)) as request):
+            body,usage,error=await self.app.browser_recovery_reply(context,"fixture",False)
+        self.assertIn("网页截图已保存",body)
+        self.assertIn("结果仍待核对",body)
+        self.assertEqual(error.stage,"reply")
+        self.assertEqual(error.code,"TIMEOUT")
+        self.assertIsNone(usage)
+        observe.assert_awaited_once_with(context,"browser",{"action":"observe","target":"","value":""})
+        self.assertFalse(request.call_args.args[0].tools)
+
+    async def test_responses_request_carries_one_ephemeral_browser_image_and_tool_result(self):
+        path=self.root/"large.png"
+        Image.new("RGB",(1920,1080),"blue").save(path)
+        url,size=vision_sample(path)
+        self.assertEqual(size,(1600,900))
+        evidence=BrowserEvidence("看网页","free")
+        vision=BrowserVision(self.app.tools,evidence)
+        part={"tab_id":"tab","sequence":1}
+        sample={"id":"frame","width":size[0],"height":size[1]}
+        vision.pending=Frame(url,part,sample,size,{"frame_trace":"fixture","preview":True},("frame",))
+        context=ToolContext(self.app,"response-trial","free",False,{},None,"response",self.app.epoch,
+                            browser_evidence=evidence,timeline=Timeline())
+        initial=[
+            {"type":"function_call","call_id":"call_fixture","name":"browser_view","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_fixture","output":"图已准备"},
+        ]
+        requests=[]
+        async def respond(request):
+            requests.append(json.loads(request.content))
+            return httpx2.Response(400,json={"error":{"message":"Fixture terminates after receiving the request."}})
+
+        async with AsyncOpenAI(base_url="https://example.com/v1",api_key="placeholder",max_retries=0,
+                               http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond))) as client:
+            remote=BrowserResponsesModel("fixture",client)
+            remote.browser_vision=vision
+            agent=Agent(name="网页测试",model=remote)
+            with (patch.object(self.app,"tool_run_active",return_value=True),
+                  patch.object(self.app.tools,"browser_checkpoint",new=AsyncMock()) as checkpoint):
+                run=Runner.run_streamed(agent,input=initial,context=context,
+                    run_config=RunConfig(tracing_disabled=True,call_model_input_filter=vision.model_input))
+                with self.assertRaises(Failure):
+                    async for _ in run.stream_events():
+                        pass
+                checkpoint.assert_awaited_once_with(context,expected=part)
+                model_data=SimpleNamespace(input=initial,instructions=None)
+                next_request=await vision.model_input(SimpleNamespace(model_data=model_data,context=context))
+                self.assertEqual(next_request.input,initial)
+        self.assertEqual(len(requests),1)
+        self.assertTrue(any(item.get("type")=="function_call_output" and item["call_id"]=="call_fixture"
+                            for item in requests[0]["input"]))
+        self.assertEqual(sum(part.get("image_url")==url for item in requests[0]["input"]
+                             for part in item.get("content",[]) if isinstance(part,dict)),1)
+        self.assertNotIn(url,json.dumps(context.timeline.blocks))
 
     def test_pdf_page_bounds_and_order(self):
         source=self.root/'source.pdf'
@@ -129,6 +286,8 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         for value in ('','a\ufffd\ufffd','(cid:15)(cid:89)','\ue121\ue122'):
             self.assertTrue(suspect_text(value))
         self.assertFalse(suspect_text('决策树：分类规则 abc 概率 32%。'))
+        self.assertEqual(self.app.advanced(),{'browser_turns':2000})
+        self.app.storage.pref("browser.max_turns","12")
         self.assertEqual(self.app.advanced(),{'browser_turns':12})
         self.app.advanced_save({'browser_turns':2000})
         self.assertEqual(self.app.advanced(),{'browser_turns':2000})
@@ -221,15 +380,11 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
         self.assertNotIn("Flash",proof.answer("Flash 无法运行"))
         proof.record("browser",{"action":"visual_click"},"OK",{"hit":"canvas"})
-        self.assertIn("没有核实",proof.answer("已落子"))
+        self.assertIn("无法确认结果",proof.answer("已落子"))
         proof.record("browser",{"action":"observe"},"OK")
-        self.assertIn("没有核实",proof.answer("已落子"))
-        proof.record("scene_capture",{"source":"browser","format":"png","question":"结果"},"OK",{"text":"棋盘","preview":True})
-        self.assertIn("没有核实",proof.answer("已落子"))
-        proof.record("browser",{"action":"board_play"},"OK",{"verified":True})
-        self.assertEqual(proof.answer("已落子"),"已落子")
+        self.assertEqual(proof.answer("按钮已点击"),"按钮已点击")
         proof.record("browser",{"action":"visual_click"},"VISUAL_TARGET_MISS")
-        self.assertIn("最后一次点击未完成",proof.answer("已经打开并落子"))
+        self.assertIn("后续步骤未完成",proof.answer("已经打开页面"))
 
     def test_navigation_and_capture_require_their_own_evidence(self):
         from dayscom.browser_evidence import BrowserEvidence

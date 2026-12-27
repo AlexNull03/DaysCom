@@ -562,9 +562,16 @@ fieldset { min-width: 0; border: 1px solid #353d54; padding: 7px; border-radius:
 .floating-chat > header,.floating-chat > form { display:flex; align-items:center; gap:9px; padding:10px 14px; background:var(--surface,#202437); }
 .floating-chat > header strong,.floating-chat textarea { flex:1; min-width:0; }
 .floating-chat textarea { resize:vertical; max-height:130px; }
-.floating-messages { min-width:0; min-height:0; overflow:auto; padding:10px 16px; }
+.floating-transcript { position:relative; min-width:0; min-height:0; }
+.floating-messages { position:absolute; inset:0; overflow:auto; padding:10px 16px; overflow-anchor:none; }
+.floating-content { display:flow-root; min-width:0; }
+.floating-latest { position:absolute; bottom:4px; left:50%; transform:translateX(-50%); white-space:nowrap;
+  background:var(--surface,#202437); padding:3px 8px; font-size:12px; box-shadow:0 2px 10px #0004; }
 :is(.floating-messages,.video-chat-rows) .message-text table { display:block; max-width:100%; overflow-x:auto; }
 .floating-messages article { padding:10px 0; border-bottom:1px solid var(--line); }
+.floating-messages .message-text:has(> *) { white-space:normal; }
+.floating-messages .message-text :is(p,li) { white-space:pre-wrap; }
+.floating-messages .message-text :is(ul,ol) { padding-inline-start:1.5em; }
 .message-step { margin:5px 0 9px; padding:6px 10px; border-left:2px solid #7286ba; border-radius:4px; background:#8299ed14; }
 .message-step summary { cursor:pointer; color:var(--muted); }
 .message-step summary small { margin-left:8px; }

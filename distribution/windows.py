@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import zipfile
 from pathlib import Path
 
@@ -26,6 +27,9 @@ def build(folder):
         raise FileExistsError('目标目录已经存在，请为本次构建使用新的名称。')
     if not (ROOT/'dist/index.html').is_file():
         raise FileNotFoundError('请先运行 npm run build')
+    browser_runtime=ROOT/'artifacts/browser-use/runtime'
+    if not (browser_runtime/'browser_use-1.0.12.dist-info').is_dir():
+        raise FileNotFoundError('请按 README 安装独立 Browser Use 运行组件。')
     for exe in ('ffmpeg','ffprobe'):
         if (ROOT/'ffmpeg/bin'/f'{exe}.exe').stat().st_size<1000000:
             raise ValueError('请先拉取 FFmpeg 大文件。')
@@ -41,6 +45,10 @@ def build(folder):
     (app/'service').mkdir()
     tree(ROOT/'service/dayscom',app/'service/dayscom')
     shutil.copyfile(ROOT/'service/requirements.txt',app/'service/requirements.txt')
+    shutil.copyfile(ROOT/'service/requirements-browser.txt',app/'service/requirements-browser.txt')
+    tree(browser_runtime,app/'browser-runtime',shutil.ignore_patterns('bin','__pycache__','*.pyc','*.pyo',
+        '*.pdb','*.log','.env*','*.key','*.db','*.sqlite*','dev_prompts','key','src.kimi','test-results',
+        'user-data','node_modules','.git','tests','test'))
     python=app/'runtime'
     python.mkdir()
     for name in ('python.exe','python3.dll','python312.dll','vcruntime140.dll','vcruntime140_1.dll','LICENSE.txt'):
@@ -59,6 +67,13 @@ def build(folder):
     subprocess.run([str(python/'python.exe'),'-B','-s','-X','utf8','-c',
                     'import sys,tkinter,agents,dayscom.rpc,keyring,win32api;assert sys.flags.no_user_site;print(type(keyring.get_keyring()).__name__)'],
                    check=True,cwd=folder,env={key:value for key,value in os.environ.items() if not key.startswith('PYTHON')})
+    with TemporaryDirectory(prefix='dayscom-package-browser-') as home:
+        worker=subprocess.run([str(python/'python.exe'),'-I','-S','-B','-X','utf8',
+            str(app/'service/dayscom/browser_use_worker.py'),str(app/'browser-runtime')],
+            input='',encoding='utf-8',capture_output=True,check=True,timeout=12,cwd=home,
+            env={**os.environ,'BH_HOME':home})
+        if json.loads(worker.stdout).get('ready') is not True:
+            raise RuntimeError('包内 Browser Use 组件未能启动。')
 
 
 def archive(folder, portable=False):

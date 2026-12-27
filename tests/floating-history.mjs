@@ -39,7 +39,9 @@ try {
   await chooser.getByRole('button',{name:'长对话浮窗测试'}).click();
   const popup=await popupEvent;
   popup.setDefaultTimeout(8000);
-  await main.getByLabel('AI 阅读界面').click();
+  const sharing=main.getByLabel('AI 阅读界面');
+  if (await sharing.evaluate(node=>node.tagName==='SELECT')) await sharing.selectOption('viewport');
+  else await sharing.click();
   await popup.getByText(/当前网页 · 浮窗取证测试页/).waitFor();
   const transcript=popup.getByRole('region',{name:'网页对话记录'});
   const tail=transcript.getByText('浮窗长回复尾部标记',{exact:true});
@@ -67,6 +69,54 @@ try {
   };
   await showTail();
 
+  async function resize(width,height) {
+    await app.evaluate(({BrowserWindow},size)=>{
+      const child=BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().endsWith('?floating=1'));
+      child.setContentSize(...size);
+    },[width,height]);
+    await popup.waitForFunction(([w,h])=>Math.abs(innerHeight-h)<=2 && Math.abs(innerWidth-w)<=2,[width,height]);
+  }
+  await resize(390,401);
+  await showTail();
+  await resize(342,280);
+  await showTail();
+  await resize(390,401);
+  await transcript.hover();
+  await popup.mouse.wheel(0,-320);
+  const latest=popup.getByRole('button',{name:'回到最新'});
+  await latest.waitFor();
+  await popup.mouse.wheel(0,1000);
+  await showTail();
+  await transcript.locator('details summary').click();
+  await latest.click();
+  await showTail();
+  assert.equal(await transcript.locator('li').count(),3);
+  await mkdir(path.join(root,'test-results','desktop'),{recursive:true});
+  await popup.screenshot({path:path.join(root,'test-results','desktop','floating-list-tail.png')});
+  const previous=await popup.evaluate(()=>window.floating.action('state'));
+  const update=async (body,status)=>{
+    const prefix='一起看看选项。\n\n- **第一项** 看一下内容\n- **第二项** 试试这个选择';
+    const row={id:'increment',ordinal:89,role:'assistant',body:prefix+body,status,
+      blocks:[{kind:'tool',name:'browser_task',key:'task',status:'completed'},{kind:'text',text:prefix}]};
+    await main.evaluate(snapshot=>window.desktop.floatingChat(snapshot),
+      {...previous,rows:[...previous.rows,row],running:status==='streaming'});
+  };
+  await update('','streaming');
+  await transcript.getByText('正在回复…').waitFor();
+  await update('\n- **第三项** 最后一项\n\n动态回复结束标记','completed');
+  await transcript.getByText('动态回复结束标记',{exact:true}).waitFor();
+  await showTail();
+  const disclosure=transcript.locator('details summary').last();
+  await disclosure.click();
+  await latest.waitFor();
+  const detailsTop=(await disclosure.boundingBox()).y;
+  const viewBox=await transcript.boundingBox();
+  assert.ok(detailsTop>=viewBox.y-1 && detailsTop<viewBox.y+viewBox.height,'Opening a card should retain the summary');
+  await latest.click();
+  await showTail();
+  await main.evaluate(snapshot=>window.desktop.floatingChat(snapshot),previous);
+  await transcript.getByText('动态回复结束标记',{exact:true}).waitFor({state:'detached'});
+  await showTail();
   const earlier=popup.getByRole('button',{name:'加载更早消息'});
   const first=transcript.getByText('历史消息 73',{exact:true});
   await transcript.evaluate(view=>view.scrollTop=0);

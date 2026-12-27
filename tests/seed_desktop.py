@@ -8,6 +8,22 @@ from dayscom.providers import VAULT, vault_delete, vault_write
 from dayscom.storage import Storage, now
 
 
+if sys.argv[1] == "read-vision-probe":
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.open(BytesIO(base64.b64decode(sys.argv[2]))).convert("RGB")
+    font = ImageFont.load_default(size=64)
+    digits = {}
+    for digit in "0123456789":
+        sample = Image.new("RGB",(60,100),"white")
+        ImageDraw.Draw(sample).text((30,50),digit,fill="black",anchor="mm",font=font)
+        digits[sample.tobytes()] = digit
+    print("".join(digits[image.crop((x,0,x+60,100)).tobytes()] for x in range(0,360,60)))
+    sys.exit(0)
+
+
 home = Path(sys.argv[2]).resolve() / "profiles-v1"
 storage = Storage(home)
 if sys.argv[1] == "create":
@@ -38,7 +54,8 @@ elif sys.argv[1] == "floating-history":
     storage.activate(profile)
     stamp=now()
     conversation="a"*32
-    body="长回复起始标记\n\n"+("这是需要完整显示的对话内容。\n\n"*850)+"浮窗长回复尾部标记"
+    body=("长回复起始标记\n\n"+("这是需要完整显示的对话内容。\n\n"*850)+
+          "- **第一步** 读完这一段\n- **第二步** 看看下方是否还有其他内容\n- **第三步** 检查最后一行\n\n浮窗长回复尾部标记")
     blocks=[
         {"kind":"diagnostic","key":"fixture-tool","name":"browser_action","status":"completed"},
         {"kind":"text","text":body},
