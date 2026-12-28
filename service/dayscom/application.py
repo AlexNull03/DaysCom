@@ -254,7 +254,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
             db.execute("UPDATE conversation SET archived=? WHERE id=?", (int(not conv["archived"]), conv["id"]))
         if not conv["archived"]:
             for kind in self.planner_scopes(conv["id"]):
-                self.planner_bindings.pop(kind,None)
+                self.planner_bind({'kind':kind,'id':None})
         return self.conversation(params)
 
     async def conversation_delete(self, params):
@@ -275,7 +275,7 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
             with self.storage.db as db:
                 db.execute("DELETE FROM conversation WHERE id=?", (conv["id"],))
             for kind in self.planner_scopes(conv["id"]):
-                self.planner_bindings.pop(kind,None)
+                self.planner_bind({'kind':kind,'id':None})
         finally:
             self.deleting.discard(conv["id"])
         return {"deleted": conv["id"]}
@@ -643,9 +643,9 @@ class Application(Planner, Exchange, Memory, Proactive, Extensions, Configuratio
                         "回复以可见事实为准，只汇报用户要求的内容。没看到的页面原话不加引号，位置关系需逐点有据。")
                     if evidence and evidence.intent=="navigate":
                         instructions += "\n本轮要求导航。使用用户指定的网站作为地址或搜索词，不需要点击记录。"
-                planner=self.planner_scopes(conv_id)
-                if planner:
-                    instructions += "\n当前会话已挂载："+", ".join("日程" if kind=="calendar" else "日记" for kind in planner)+"。用 planner_context 获取场景权限和当地日期；读写用对应工具。只在工具成功后说已创建或修改。"
+                instructions += ("\n用户要求读写日程或日记时无需挂载会话。用 planner_context 核对权限和当地日期。"
+                                 "按天查 planner_query，时间段查 calendar_range，所有时间查 calendar_all，按 next_cursor 续页。"
+                                 "写入用 planner_change。仅在工具成功后报告已修改。挂载用于自动任务和场景对话。")
                 if options["video"]:
                     instructions += "\n本轮有已授权的视频。用户问正在看什么时，读位置并委派视频伴看，优先看附近短片或一帧，不能只读文件名就说看过。素材失败按错误阶段处理，不反复申请已被拒绝或过期的同一范围。"
                 code = model_code(provider["base_url"], model["remote_id"])

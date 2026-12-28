@@ -1,5 +1,6 @@
 ﻿"""User-confirmed source-linked memory and expiring local context."""
 from datetime import datetime, timedelta, timezone
+import heapq
 import re
 
 from .errors import Failure
@@ -66,26 +67,45 @@ class Memory:
             db.execute('INSERT OR REPLACE INTO memory_cursor VALUES(?,?)',(params['id'],batch['candidates'][-1]['ordinal']))
         return {'added':len(selected)}
 
+    def _states(self, cid):
+        stamp = datetime.now(timezone.utc).isoformat()
+        with self.storage.db as db:
+            db.execute('DELETE FROM short_state WHERE expires<=?', (stamp,))
+        return self.storage.rows("""SELECT t.*,m.ordinal FROM short_state t JOIN message m ON t.source=m.id
+          WHERE m.conversation_id=? AND m.status='completed' AND t.expires>? ORDER BY t.expires DESC LIMIT 50""", cid, stamp)
+
+    def _memories(self, cid, *, query='', offset=0, key=None, search=False):
+        # Only the UI needs the source preview. Search ranks every eligible summary.
+        fields = '' if search else ',substr(s.body,1,500) AS original'
+        sql = f"""SELECT m.*,s.conversation_id,s.ordinal,c.title{fields}
+          FROM memory m JOIN message s ON m.source=s.id JOIN conversation c ON s.conversation_id=c.id
+          WHERE s.status='completed' AND (s.conversation_id=? OR m.global_scope=1)"""
+        args = [cid]
+        if key is not None:
+            sql += ' AND m.id=?'
+            args.append(key)
+        if not search:
+            sql += ' AND instr(lower(m.summary),lower(?)) ORDER BY m.pinned DESC,m.updated DESC,m.id LIMIT 121 OFFSET ?'
+            args.extend([query, offset])
+        cursor = self.storage.db.execute(sql, args)
+        stamp = datetime.now(timezone.utc)
+        while batch := cursor.fetchmany(128):
+            for row in batch:
+                yield {**dict(row), 'layer': layer(row, stamp)}
+
     def memory_list(self, params):
         cid = self.conversation(params)['id']
-        stamp=datetime.now(timezone.utc)
-        rows=self.storage.rows('''SELECT m.*,s.conversation_id,s.ordinal,substr(s.body,1,500) AS original,c.title
-          FROM memory m JOIN message s ON m.source=s.id JOIN conversation c ON s.conversation_id=c.id
-          WHERE s.status='completed' AND (s.conversation_id=? OR m.global_scope=1)
-          AND instr(lower(m.summary),lower(?)) ORDER BY m.pinned DESC,m.updated DESC LIMIT 120''',cid,params.get('query',''))
-        for row in rows:
-            row['layer']=layer(row,stamp)
-        with self.storage.db as db:
-            db.execute('DELETE FROM short_state WHERE expires<=?',(stamp.isoformat(),))
-        states=self.storage.rows('''SELECT t.*,m.ordinal FROM short_state t JOIN message m ON t.source=m.id
-         WHERE m.conversation_id=? AND m.status='completed' AND t.expires>? ORDER BY t.expires DESC LIMIT 50''',cid,stamp.isoformat())
-        return {'items':rows,'states':states}
+        offset = params.get('offset', 0)
+        if type(offset) is not int or not 0 <= offset <= 2**63-1:
+            raise Failure('INVALID_ARGUMENT','无效的记忆页码。')
+        rows = list(self._memories(cid, query=params.get('query',''), offset=offset))
+        return {'items':rows[:120], 'more':len(rows)>120, 'states':self._states(cid)}
 
     def memory_edit(self, params):
         key, action = params['memory_id'], params['action']
-        current=self.memory_list({'id':params['id'],'query':params.get('query','')})
-        entries = current['states'] if action=='expire' else current['items']
-        item=next((entry for entry in entries if entry['id']==key),None)
+        cid = self.conversation(params)['id']
+        entries = self._states(cid) if action=='expire' else self._memories(cid, key=key)
+        item = next((entry for entry in entries if entry['id']==key), None)
         if not item or action!='expire' and item['version']!=params.get('version'):
             raise Failure('CONFLICT','该记忆已更新或失效。')
         with self.storage.db as db:
@@ -103,19 +123,26 @@ class Memory:
         return True
 
     def recall(self, cid, query, *, recent=False):
-        data=self.memory_list({'id':cid})
+        self.conversation({'id':cid})
         if recent:
-            return [{'summary':v['summary'],'expires':v['expires'],'source':v['ordinal']} for v in data['states'][:8]]
-        tokens=set(re.findall(r'[a-z0-9]{2,}|[\u3400-\u9fff]',query.casefold()))
-        ranked=[]
-        for item in data['items']:
-            matched=sum(t in item['summary'].casefold() for t in tokens)
-            if not matched and not item['pinned']:
-                continue
-            ranked.append((matched+int(item['pinned'])*4,item))
-        best=sorted(ranked,key=lambda v:v[0],reverse=True)[:8]
+            return [{'summary':v['summary'],'expires':v['expires'],'source':v['ordinal']} for v in self._states(cid)[:8]]
+        phrase = query.casefold().strip()
+        tokens = set(re.findall(r'[a-z0-9]+|[\u3400-\u9fff]', phrase))
+        priority = {'latest':2, 'former1':1, 'former2':0}
+
+        def candidates():
+            for item in self._memories(cid, search=True):
+                summary = item['summary'].casefold()
+                exact = bool(phrase) and phrase in summary
+                matched = sum(t in summary for t in tokens)
+                if not exact and not matched and (phrase or not item['pinned']):
+                    continue
+                rank = (exact, matched, item['pinned'], priority[item['layer']], item['updated'], item['id'])
+                yield rank, item
+
+        best = heapq.nlargest(8, candidates(), key=lambda pair:pair[0])
         with self.storage.db as db:
-            db.executemany('UPDATE memory SET hits=hits+1 WHERE id=?',[(r['id'],) for _,r in best])
+            db.executemany('UPDATE memory SET hits=hits+1 WHERE id=?', [(r['id'],) for _,r in best])
         return [{k:row[k] for k in ('id','summary','title','ordinal','layer')} for _,row in best]
 
     def fragment(self, cid, key, cursor):

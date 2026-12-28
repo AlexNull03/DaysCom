@@ -13,6 +13,7 @@ from .browser_vision import BrowserVision, BrowserVisionFailure, Frame, VISION_E
 from .errors import Failure, result
 from .providers import client_for, model_code, remote_error, status_thinking_settings
 from .pdf_text import suspect_text
+from .planner import calendar_bounds
 from .tool_diagnostics import hint
 from .tool_records import public_args, public_output
 from .storage import identifier, now
@@ -57,19 +58,30 @@ DEFINITIONS = (
         'service':{'type':'string','enum':['Tavily','Firecrawl','MinerU']},
         'value':{'type':'string','description':'检索词或公开 HTTPS 文档网址'},
     }),
-    Definition('memory_search','只读查找当前会话和用户确认可以共享的记忆。仅用于相关的历史问题，返回最多八条及来源。','memory_search',{'query':{'type':'string','description':'需要回忆的关键词'}}),
+    Definition('memory_search','历史问题按关键词查询当前会话和明确共享的三级记忆，优先准确匹配。只读返回最多八条摘要、来源和层级，空结果不代表事情没有发生。','memory_search',{'query':{'type':'string','description':'需要回忆的关键词'}}),
     Definition('memory_fragment','按允许的记忆编号分段读取用户来源，最多 3000 字符。来源失效时拒绝。','memory_fragment',{'id':{'type':'string','description':'记忆编号'},'cursor':{'type':'string','description':'分段起始字符，首次为 0'}}),
     Definition('state_query','只读查询本会话尚未过期的近期状态与有效期。','state_query',{}),
     Definition('reader_current_page','经授权读取提问时的文档页码、当前页最多 12000 字符的原文和前 100 个批注摘要。图片只给位置，不含画面。权限关闭返回 PERMISSION_DENIED。','reader',{}),
-    Definition("planner_context","查看本轮会话已挂载的日历／日记、读写开关与指定时区的当地日期。不读取用户正文。","planner_context",{
+    Definition("planner_context","查看日程和日记的独立读写权限、自动任务挂载及指定时区的当地日期。手动读写无需挂载。不读取正文。","planner_context",{
         "zone":{"type":"string","description":"IANA 时区，如 Asia/Shanghai；不确定请询问，不要猜测。"}
     }),
-    Definition("planner_query", "在已挂载会话按日期查询日历或日记，主窗口和场景浮窗均可用。读取和外发须获准，返回指定日期查询的条目。", "planner_query", {
+    Definition("planner_query", "按用户要求查一天的日程或日记。无需挂载，读取和外发须获准。多日日程用 calendar_range，所有日程用 calendar_all。", "planner_query", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
         "zone":{"type":"string","description":"如 Asia/Shanghai 的 IANA 时区"},
     }),
-    Definition("planner_change", "创建、编辑、删除日程或仅 AI 署名的日记。需场景写开关及询问执行或自由执行。已确认自由执行的会话内不逐次询问。更新删除需原 id、revision，日程需 scope。", "planner_change", {
+    Definition("calendar_range", "按用户要求查询与区间重叠的日程实例及详情，含时区、地点、备注、完成状态、重复规则、编号和修订。"
+        "无需挂载，需日程读取及外发授权。只需填写 start 和 end，默认本机时区。起止必须同格式，1970–2200 年。每页 40 条，按相同条件续查直到 next_cursor 为 null。"
+        "无效范围请修正，权限关闭请告知用户。", "calendar_range", {
+        "start":{"type":"string","description":"包含开始。按 zone 填 YYYY-MM-DD（如 2026-12-01，从零时开始）或 YYYY-MM-DDTHH:mm（如 2026-12-01T09:30），不加时区后缀。"},
+        "end":{"type":"string","description":"同 start 格式。日期含整日，可同一天，如 2026-12-31 包括 31 日。时刻不含终点且须晚于开始，如 2026-12-01T11:00。"},
+        "zone":{"type":"string","description":"可选，默认本机时区。需要其他时区时传 IANA 名，如 Asia/Shanghai。local_start 和 local_end 用此时区，occurrence 为原始发生时间。"},
+        "cursor":CURSOR,
+    }),
+    Definition("calendar_all", "仅当用户要求查看所有时间的日程时调用。首次可传空对象。无需挂载，需日程读取和外发授权。每页最多 40 条，传 next_cursor 续查至 null。"
+        "按各自原时区返回单次事项和每个系列的起止、地点、备注、完成状态、编号、修订、重复规则、cutoff 截止点及 excluded_occurrences 排除时间。"
+        "不无限展开重复系列，查某段实际发生的安排改用 calendar_range。授权关闭时请告知用户。", "calendar_all", {"cursor":CURSOR}),
+    Definition("planner_change", "按用户要求创建、编辑、删除日程或仅 AI 署名的日记。无需挂载。需场景写开关及询问执行或自由执行。已确认自由执行的会话内不逐次询问。更新删除需原 id、revision，日程需 scope。", "planner_change", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "payload":{"type":"string","description":"JSON 对象。日程含 title、start、end (YYYY-MM-DDTHH:mm)、zone。日记含 day (YYYY-MM-DD)、body、tags。修改重复日程还需 scope (one/future/series)、occurrence。删除需 delete=true。"},
     }),
@@ -285,8 +297,10 @@ def build_tools(allowed=None, *, role=None):
                 if len(raw) > 4_000_000:
                     raise ValueError()
                 args = json.loads(raw)
-                if isinstance(args,dict) and definition.operation in ("read","list"):
+                if isinstance(args,dict) and definition.operation in ("read","list","calendar_range","calendar_all"):
                     args.setdefault("cursor",0)
+                    if definition.operation=="calendar_range":
+                        args.setdefault("zone","")
                 if isinstance(args,dict) and definition.operation in ("scene_wait","browser_act_view"):
                     args.setdefault("say","")
                 if isinstance(args,dict) and definition.operation in ("browser","browser_act_view"):
@@ -323,10 +337,12 @@ def build_tools(allowed=None, *, role=None):
                             row["page"]={k:v for k,v in row["page"].items() if k not in ("origin","url")}
             return json.dumps(response, ensure_ascii=False)
 
+        optional = {"cursor","zone"} if definition.operation in ("calendar_range","calendar_all") else set()
         return FunctionTool(
+            strict_json_schema=not optional,
             name=definition.name, description=definition.description + " 返回 ok、data、error 和脱敏诊断编号。",
             params_json_schema={"type": "object", "properties": definition.fields,
-                                "required": list(definition.fields), "additionalProperties": False},
+                                "required": [k for k in definition.fields if k not in optional], "additionalProperties": False},
             on_invoke_tool=invoke,
         )
     return [register(definition) for definition in DEFINITIONS]
@@ -481,8 +497,8 @@ class ToolExecution:
                     raise Failure("INVALID_TIMEZONE","请输入 IANA 时区，例如 Asia/Shanghai。") from None
                 data={"day":moment.date().isoformat(),"zone":args["zone"],"scopes":{
                     kind:{op:self.service.storage.pref(kind+"."+op)=="on" for op in ("read","write")}
-                    for kind in self.service.planner_scopes(context.conversation)}}
-            elif definition.operation in ('planner_query','planner_change'):
+                    for kind in ("calendar","diary")}, "mounted":self.service.planner_scopes(context.conversation)}
+            elif definition.operation in ('planner_query','planner_change','calendar_range','calendar_all'):
                 data = await self.planner(context, definition.operation, args, trace)
             elif definition.operation == "browser":
                 data = await self.browser(context, args, trace)
@@ -992,15 +1008,16 @@ class ToolExecution:
 
     async def planner(self, context, operation, args, trace):
         from datetime import date, timedelta
-        kind = args['kind']
+        kind = 'calendar' if operation in ('calendar_range','calendar_all') else args['kind']
         writing = operation == 'planner_change'
         key = kind + ('.write' if writing else '.read')
         label = '日记' if kind == 'diary' else '日程'
         def check():
             if context.epoch!=self.service.epoch or not self.service.tool_run_active(context.run_id):
                 raise Failure("STALE_TARGET","用户或任务已切换。")
-            if kind not in self.service.planner_scopes(context.conversation):
-                raise Failure("CONTEXT_REQUIRED",f"当前会话未挂载{label}。请到对应右栏选择此会话。")
+            run = self.service.runs.get(context.run_id)
+            if not run or run[1] != context.conversation or context.conversation in self.service.deleting:
+                raise Failure("STALE_TARGET","当前会话或任务已变化。")
             if not context.conversation or self.service.conversation({"id":context.conversation})["archived"]:
                 raise Failure("STALE_TARGET","当前会话已归档。")
             if self.service.storage.pref(key)!='on':
@@ -1030,6 +1047,19 @@ class ToolExecution:
                 raise Failure("INVALID_ARGUMENT",f"缺少字段 {field}，请核对工具参数。") from None
             except (TypeError,ValueError):
                 raise Failure("INVALID_ARGUMENT","日程或日记的内容、时间或修改范围不符合定义。") from None
+        if operation in ('calendar_range','calendar_all'):
+            cursor = args.get('cursor',0)
+            if type(cursor) is not int or cursor < 0:
+                raise Failure('INVALID_ARGUMENT','cursor 首次填 0，后续使用返回的 next_cursor。')
+            bounds = None
+            label = '所有时间的日程与系列详情'
+            if operation == 'calendar_range':
+                bounds = calendar_bounds(args['start'],args['end'],args.get('zone'))
+                label = f"{args['start']} 至 {args['end']}（{args.get('zone') or '本机时区'}）的日程详情"
+            await self.authorize(context,trace,'读取并发送日程',{'query':f"{label}，从第 {cursor+1} 条起，最多 40 条",
+                                 'external':context.provider['base_url']})
+            check()
+            return self.service.calendar_page(cursor,bounds)
         try:
             day=date.fromisoformat(args['day'])
         except ValueError:

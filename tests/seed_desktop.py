@@ -33,6 +33,26 @@ if sys.argv[1] == "create":
     pdf.showPage()
     pdf.drawString(50, 430, "SAMPLE PAGE 2")
     pdf.save()
+elif sys.argv[1] == "planner":
+    from datetime import datetime, timedelta, timezone
+    from dayscom.planner import event_data
+    storage.activate(storage.list_profiles()[0]['id'])
+    with storage.db as db:
+        cid='a'*32
+        db.execute("INSERT INTO conversation(id,title,updated) VALUES(?,?,?)",(cid,"提醒与检索",now()))
+        moment=datetime.now(timezone.utc)
+        for i in range(1,123):
+            text="久远的风铃" if i==1 else "旧条目"+str(i)
+            mid=f"{i:032x}"
+            stamp=(moment-timedelta(days=122-i)).isoformat()
+            db.execute("INSERT INTO message VALUES(?,?,?,?,?,?,?)",(mid,cid,i,"user",text,"completed",stamp))
+            db.execute("INSERT INTO memory(id,source,summary,updated) VALUES(?,?,?,?)",(mid,mid,text,stamp))
+        db.execute("INSERT INTO memory_cursor VALUES(?,122)",(cid,))
+        for offset in (0,3,6):
+            day=str(datetime.now().date()+timedelta(days=offset))
+            item=event_data(dict(title=f"例会{offset}",zone=sys.argv[3],start=day+'T10:00',end=day+'T11:00',
+                                 location="会议厅",notes="会议议题",all_day=offset==3))
+            db.execute("INSERT INTO events VALUES(?,?,1)",(str(offset),json.dumps(item)))
 elif sys.argv[1] in ("floating-history", "scene-history"):
     profile=storage.create_profile("长对话测试")
     storage.activate(profile)

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import { ErrorNotice, Modal } from './controls';
 import { shortDate } from './api';
 
@@ -6,16 +6,32 @@ const levels = {latest:'当前', former1:'较早', former2:'久远'};
 export default function Memory({ id, call, close }) {
   const [drafts, setDrafts] = useState({}), [source,setSource] = useState(null);
   const [view,setView] = useState('pending'), [items,setItems] = useState([]), [states,setStates] = useState([]);
+  const [more,setMore] = useState(false), [loading,setLoading] = useState(false);
+  const generation=useRef(0);
   const [query,setQuery] = useState(''), [problem,fail] = useState(''), [revision,update] = useState(0);
   const [busy,setBusy] = useState(false);
   useEffect(() => {
-    let stale = false;
+    const seq=++generation.current;
+    setLoading(true);
+    fail('');
     Promise.all([call('memory.sources',{id}),call('memory.list',{id,query})]).then(([batch,data])=>{
-      if(stale) return;
-      setSource(batch);setItems(data.items);setStates(data.states);
-    }).catch(e=>fail(e.message));
-    return ()=>{stale=true;};
+      if (seq!==generation.current) return;
+      setSource(batch);setItems(data.items);setStates(data.states);setMore(data.more);
+    }).catch(e=>{if(seq===generation.current)fail(e.message);})
+      .finally(()=>{if(seq===generation.current)setLoading(false);});
+    return ()=>{generation.current++;};
   },[id,query,revision]);
+  async function loadMore() {
+    const seq=generation.current;
+    setLoading(true);
+    fail('');
+    try {
+      const data=await call('memory.list',{id,query,offset:items.length});
+      if(seq!==generation.current)return;
+      setItems(old=>old.concat(data.items));setMore(data.more);
+    } catch(e) {if(seq===generation.current)fail(e.message);}
+    finally {if(seq===generation.current)setLoading(false);}
+  }
   async function save(method,args) {
     if (busy) return;
     setBusy(true);fail('');
@@ -57,7 +73,9 @@ export default function Memory({ id, call, close }) {
                 <button disabled={busy} className="button button--small">保存更正</button>
                 <button type="button" disabled={busy} className="quiet-button danger-text" onClick={()=>save('edit',{action:'delete',memory_id:item.id,version:item.version})}>删除记忆</button></div>
             </form></div>)}
-        </section>)}</div></>}
+        </section>)}
+          {more && <button className="button button--small" disabled={loading || busy} onClick={loadMore}>加载更多记忆</button>}
+        </div></>}
       {view==='short' && <div className="memory-items">{states.map(item=><div className="memory-row" key={item.id}><p>{item.summary}</p>
         <small>来源消息 {item.ordinal} · {shortDate(item.expires)} 过期</small>
         <button className="quiet-button" disabled={busy} onClick={()=>save('edit',{memory_id:item.id,action:'expire'})}>立即失效</button></div>)}

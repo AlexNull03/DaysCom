@@ -209,6 +209,7 @@ export function RightPanel({ shown, close, state, model, provider, openSettings,
         <h3>{scene.label}权限</h3>
         {(scene.kind==='reader'?['read']:['read','write']).map(op => <label className="check-label" key={op}><input type="checkbox" checked={state.rights[scene.kind+'.'+op]}
           onChange={e=>scene.permit(scene.kind+'.'+op,e.target.checked)}/>{scene.kind==='reader'?'AI 伴读 · 读取当前页和批注':`AI ${op === 'read'?'读取':'写入'}${scene.label}`}</label>)}
+        {scene.kind!=='reader' && <p className="muted">手动读写无需挂载。选择会话用于{scene.kind==='calendar'?'接收日程提醒':'自动读写日记'}和场景对话。</p>}
         <button className="inspector-row" disabled={!scene.available} onClick={scene.select}><MessageSquare size={16}/><span className="ellipsis">{scene.linked?.title || '未选择'}</span><small>选择会话</small></button>
         <div className="button-line"><button className="button button--small" disabled={!scene.available} onClick={scene.chat}>打开{scene.label}对话</button>
           {scene.review && <button className="button button--small" onClick={scene.review}>共享并总结</button>}

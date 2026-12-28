@@ -704,7 +704,7 @@ export default function App() {
     tick(area==='diary');
     const timer=setInterval(()=>tick(false),15000);
     return ()=>{disposed=true;clearInterval(timer);};
-  },[state.epoch,connection,contextKey,area,switching,video?.id,videoReading,webReading,state.rights['reader.read']]);
+  },[state.epoch,connection,contextKey,area,switching,video?.id,videoReading,webReading,state.rights['reader.read'],state.rights['calendar.read'],state.rights['diary.read']]);
   const approval = approvals[0];
   const estimate = Math.ceil(new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length/3);
   const usage = [...rows].reverse().find(row => row.usage)?.usage;
