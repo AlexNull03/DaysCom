@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -105,8 +106,38 @@ class Storage:
             db.execute("""CREATE TABLE IF NOT EXISTS browser_board_state(
                 conversation_id TEXT PRIMARY KEY REFERENCES conversation ON DELETE CASCADE,
                 state TEXT NOT NULL)""")
+            # Pre-0.1.16 successful probes are scoped to the exact model route.
+            # Migrate once so that disabling image input later really disables it.
+            legacy=db.execute("""SELECT m.id AS model_id,m.remote_id,p.id,p.base_url,p.protocol,p.region,q.value
+                FROM preference q JOIN model m ON q.key='browser.vision.' || m.id
+                JOIN provider p ON m.provider_id=p.id""").fetchall()
+            if legacy:
+                from .browser_vision import vision_signature
+                for row in legacy:
+                    if row["value"]==vision_signature(row,row):
+                        db.execute("INSERT OR IGNORE INTO capability VALUES(?,'image')",(row["model_id"],))
+                db.execute("DELETE FROM preference WHERE key LIKE 'browser.vision.%'")
             db.execute("UPDATE run SET status='interrupted' WHERE status IN ('running','waiting_approval')")
-            db.execute("UPDATE message SET status='interrupted' WHERE status='streaming'")
+            note="上次回复时本地服务断开了。我保留了已收到的内容，先前操作可能已生效，不会自动重发。可以发消息让我先核对进度，再接着聊。"
+            for row in db.execute("""SELECT m.id,m.body,t.blocks FROM message m LEFT JOIN chat_timeline t
+                                  ON t.message_id=m.id WHERE m.status='streaming'""").fetchall():
+                try:
+                    blocks=json.loads(row["blocks"] or "[]")
+                    if not isinstance(blocks,list) or not all(isinstance(b,dict) for b in blocks):
+                        blocks=[]
+                except ValueError:
+                    blocks=[]
+                for block in blocks:
+                    if block.get("status")=="running":
+                        block["status"]="interrupted"
+                partial=row["body"]
+                if partial and not any(b.get("kind")=="text" for b in blocks):
+                    blocks.append({"kind":"text","text":partial})
+                suffix=("\n\n" if partial else "")+note
+                blocks.append({"kind":"text","text":suffix})
+                db.execute("INSERT OR REPLACE INTO chat_timeline VALUES(?,?)",
+                           (row["id"],json.dumps(blocks,ensure_ascii=False)))
+                db.execute("UPDATE message SET status='interrupted',body=? WHERE id=?",(partial+suffix,row["id"]))
             db.commit()
         except Exception:
             db.close()

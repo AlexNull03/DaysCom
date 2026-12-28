@@ -134,6 +134,42 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await invoke("list",path="."))["error"]["code"], "PERMISSION_DENIED")
         self.assertFalse(any(event["event"]=="approval" for event in self.events))
 
+    def test_conversations_do_not_share_the_model_turn_limit(self):
+        with self.app.storage.db as db:
+            db.executemany("INSERT INTO conversation(id,title,updated) VALUES(?,?,?)",
+                           ((f"old{i}","聊天","2026-01-01") for i in range(2000)))
+        latest=self.app.conversation_new({})["id"]
+        ids={conv["id"] for conv in self.app.state({})["conversations"]}
+        self.assertTrue({"old0","old1999",latest}<=ids)
+
+    def test_workspace_continuation_does_not_drop_files_or_text(self):
+        root=workspace_root(str(self.files),self.app.storage.home)
+        def execute(action,**args):
+            return checked_execute(root,action,args,preview(root,action,args))
+        expected="长文本文字🙂"*25000+"最后一行"
+        execute("write",path="long.txt",text=expected,overwrite=False)
+        chunks=[]
+        cursor=0
+        while cursor is not None:
+            result=execute("read",path="long.txt",cursor=cursor)
+            chunks.append(result["text"])
+            cursor=result["next_cursor"]
+            self.assertEqual(result["truncated"],cursor is not None)
+        self.assertGreater(len(chunks),1)
+        self.assertEqual("".join(chunks),expected)
+        with self.assertRaises(Failure):
+            execute("read",path="long.txt",cursor=-1)
+        names={f"item-{i}.txt" for i in range(310)}
+        for item in names:
+            (root/item).touch()
+        first=execute("list",path=".")
+        second=execute("list",path=".",cursor=first["next_cursor"])
+        self.assertIsNone(second["next_cursor"])
+        all_names=[entry["name"] for entry in first["entries"]+second["entries"]]
+        self.assertCountEqual(all_names,names|{"long.txt"})
+        execute("write",path="pages.pptx",text="\f".join(f"title-{i}\nbody" for i in range(45)),overwrite=False)
+        self.assertIn("title-44",execute("read",path="pages.pptx")["text"])
+
     async def test_rich_outputs_reopen_and_private_paths_are_excluded(self):
         root = workspace_root(str(self.files), self.app.storage.home)
         for name in ("../a.txt", "src.kimi/test.txt", "key/test.txt", ".env", "nul.txt", "dir/a.txt:stream", "roaming//notes"):

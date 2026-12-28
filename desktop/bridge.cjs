@@ -2,7 +2,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 
-const MAX_FRAME = 1024 * 1024;
+const MAX_FRAME = 32 * 1024 * 1024;
 
 class Bridge {
   constructor(executable, args, options, event, disconnect) {
@@ -14,11 +14,18 @@ class Bridge {
     this.child.once('exit', () => this.end(disconnect));
     this.child.stdin.on('error', () => this.end(disconnect));
     const lines = createInterface({ input: this.child.stdout });
+    const fragments=[];
     lines.on('line', (line) => {
       if (this.closed) return;
       try {
         if (Buffer.byteLength(line) > MAX_FRAME) throw new Error();
-        const value = JSON.parse(line);
+        let value = JSON.parse(line);
+        if (typeof value.fragment==='string') {
+          fragments.push(value.fragment);
+          if (!value.last) return;
+          value=JSON.parse(fragments.join(''));
+          fragments.length=0;
+        }
         if (value.event) {
           event(value);
           return;
@@ -43,10 +50,11 @@ class Bridge {
     const line = JSON.stringify({ version: 1, method, params, epoch, request_id }) + '\n';
     if (Buffer.byteLength(line) > MAX_FRAME) return Promise.reject(new Error('请求过大。'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const providerCall=['provider.models','extensions.media'].includes(method);
+      const timer = providerCall ? null : setTimeout(() => {
         this.pending.delete(request_id);
         reject(new Error('本地服务响应超时。'));
-      }, 80000);
+      }, 360000);
       this.pending.set(request_id, { resolve, reject, timer });
       this.child.stdin.write(line, 'utf8');
     });

@@ -31,17 +31,21 @@ export default function Settings({ state, call, refresh, close, initial, focusPu
 
 function Advanced({state,call,refresh}) {
   const [limit,setLimit]=useState(state.advanced?.browser_turns ?? 2000);
+  const [idle,setIdle]=useState(state.advanced?.model_idle_seconds ?? 300);
   const [problem,fail]=useState(''),[saved,setSaved]=useState(false);
   return <form className="settings-fields" onSubmit={async e=>{
     e.preventDefault(); fail('');setSaved(false);
-    try {await call('advanced.save',{browser_turns:Number(limit)});await refresh();setSaved(true);}
+    try {await call('advanced.save',{browser_turns:Number(limit),model_idle_seconds:Number(idle)});await refresh();setSaved(true);}
     catch(error){fail(error.message);}
   }}>
-    <label>对话与工具轮数上限<input required type="number" min="8" max="2000" step="1" value={limit}
+    <label>对话与工具轮数上限<input required type="number" min="0" max="999999999" step="1" value={limit}
       onChange={e=>{setLimit(e.target.value);setSaved(false);}}/></label>
-    <p className="muted">普通和网页对话共用，每条新消息默认 2000 轮，可设为 8–2000。每次主模型回复或决定调用工具算一轮，一轮可执行多个动作。长任务可能增加费用，仍受模型上下文和服务限制，可随时停止。</p>
+    <p className="muted">普通和网页对话每条消息默认 2000 轮。每次主模型回复或决定调用工具算一轮，一轮可执行多个动作。填 0 不限轮数，长任务可能增加费用。可随时停止。</p>
+    <label>模型无响应等待秒数<input required type="number" min="0" max="999999999" step="1" value={idle}
+      onChange={e=>{setIdle(e.target.value);setSaved(false);}}/></label>
+    <p className="muted">默认 300 秒。持续收到模型输出时继续等待。填 0 关闭本地读取超时，服务仍可能中断。新消息生效。</p>
     <button className="button button--primary" type="submit">保存高级设置</button>
-    {saved && <p className="text-ok" role="status">已保存对话与工具轮数上限。</p>}
+    {saved && <p className="text-ok" role="status">已保存轮数和模型等待时间。</p>}
     <ErrorNotice message={problem}/>
   </form>;
 }
@@ -51,7 +55,6 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
   const [feedback, setFeedback] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
-  const [visionModel, setVisionModel] = useState(state.selected_model || state.purposes?.chat || '');
   const catalog = state.models.filter(model =>
     [modelLabel(model), model.remote_id, state.providers.find(p => p.id === model.provider_id)?.name]
       .some(value => value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
@@ -78,7 +81,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
     setBusy(true);
     try {
       if (declared && !await window.desktop.confirm('确认模型能力', `${modelLabel(model)} 支持${purposeLabels[kind]}？`,
-        'API 列表只提供模型标识。这次选择将记为用户声明。')) return;
+        kind==='image'?'这会声明模型支持图片输入。挂载此模型时，它也可以直接看已授权的网页截图。':'API 列表只提供模型标识。这次选择将记为用户声明。')) return;
       await call('model.purpose', { kind, id, declared });
       await refresh();
       setFeedback(id ? `已保存${purposeLabels[kind]}默认模型。` : `已清除${purposeLabels[kind]}默认模型。`);
@@ -86,22 +89,7 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
     finally { setBusy(false); }
   }
 
-  async function verifyVision(enabled) {
-    const model=state.models.find(row=>row.id===visionModel);
-    if (!model || busy) return;
-    setFeedback('');
-    setProblem('');
-    setBusy(true);
-    try {
-      if (enabled && !await window.desktop.confirm('验证挂载模型读图', `给 ${modelLabel(model)} 发一张合成测试图？`,
-        '仅发送含随机数字的测试图，可能产生一次模型调用费用。验证通过后，该模型可在网页会话中直接接收授权的画面。')) return;
-      await call('model.browser_vision',{id:model.id,enabled,confirmed:enabled});
-      await refresh();
-      setFeedback(enabled?'已验证挂载模型可直接读网页画面。':'已停用此模型的网页直接读图。');
-    } catch (error) { setProblem(error.message); }
-    finally { setBusy(false); }
-  }
-  const currentVision=state.models.find(row=>row.id===visionModel);
+  const chatModel=state.models.find(row=>row.id===(state.selected_model || state.purposes?.chat));
 
   return <div className="settings-fields">
     <p className="muted">为不同任务选择默认模型。聊天输入框可以临时切换，对默认设置没有影响。</p>
@@ -129,23 +117,11 @@ function ModelPurposes({ state, call, refresh, focusPurpose, providers }) {
         </select>
       </label>;
     })}
-    <p className="muted">普通网页截图只保存本地。网页结构够用时优先读取结构，游戏或视频需要辨认当前画面时由挂载模型直接看图。</p>
-    <p className="muted">「图片理解」用于明确委派的读图任务，例如辨认已保存截图上的文字。网页直读不可用时，程序不会自动委派。</p>
-    {state.models.length>0 && <div className="settings-fields">
-      <label>网页直接读图模型
-        <select value={visionModel} disabled={busy} onChange={event=>setVisionModel(event.target.value)}>
-          <option value="">选择待验证模型</option>
-          {state.models.map(model=><option key={model.id} value={model.id}>{label(model)}{model.browser_vision?' · 已验证':''}</option>)}
-        </select>
-      </label>
-      <div className="button-line">
-        <button className="button" type="button" disabled={busy || !currentVision}
-          onClick={()=>verifyVision(true)}>验证网页直接读图</button>
-        {currentVision?.browser_vision && <button className="button" type="button" disabled={busy}
-          onClick={()=>verifyVision(false)}>停用直接读图</button>}
-      </div>
-      <p className="muted">验证会发送一张含随机数字的合成图。网页直接读图要求验证通过的模型正在当前挂载会话中使用。</p>
-    </div>}
+    <p className="muted">普通截图只保存在本机。看网页画面时，本机浏览器截取当前可见区域，授权后将图片发送给挂载的对话模型。登录状态留在本机，图中可见的信息会随图发送。</p>
+    {chatModel && <p className="muted">当前对话模型 {modelLabel(chatModel)} · {chatModel.browser_vision
+      ? '已声明图片理解，可直接看授权网页截图。'
+      : '未声明图片理解。可在供应商的模型原生能力中勾选图片理解。'}</p>}
+    <p className="muted">「图片理解」默认模型只在明确委派时读图。直接看图无需另行验证，也不会自动转交。</p>
     <p className="muted">PDF 可用 Responses、OpenRouter 或百炼兼容接口。你可以选任意已录入的百炼模型并声明它支持 PDF；实际以该模型和端点返回为准。看版式或文字乱码时，选页导出 PNG，使用「图片理解」模型。</p>
     <p className="muted">百炼可选 Qwen4-Max 进行实时联网和视频理解。其他模型如不返回搜索来源，应用会提示更换模型或另配检索服务。</p>
     <button className="button" type="button" onClick={providers}>管理供应商、模型展示名和快捷候选</button>
@@ -293,7 +269,7 @@ function Providers({ state, call, refresh }) {
             onChange={e => modelField('favorite', e.target.checked)} /><Star size={14} />加入对话快捷候选</label>
           <label className="check-label"><input type="checkbox" disabled={busy} checked={model.temperature_supported}
             onChange={e => modelField('temperature_supported', e.target.checked)} />已知此模型支持温度参数</label>
-          <fieldset><legend>模型原生能力 · 用户声明</legend><div className="check-grid">
+          <fieldset><legend>模型原生能力 · 用户声明</legend><p className="muted">图片理解也适用于当前模型直接看网页截图，勾选并保存即可。是否发送由当前会话的网页授权控制。</p><div className="check-grid">
             {Object.entries({...mediaKinds,search:'内置搜索'}).map(([kind,label])=><label className="check-label" key={kind}>
               <input type="checkbox" disabled={busy} checked={model.capabilities?.includes(kind) ?? false}
                 onChange={e=>modelField('capabilities',e.target.checked ? [...(model.capabilities ?? []),kind] : model.capabilities.filter(k=>k!==kind))}/>{label}</label>)}

@@ -121,8 +121,18 @@ try {
   const first=transcript.getByText('历史消息 73',{exact:true});
   await transcript.evaluate(view=>view.scrollTop=0);
   const previousTop=(await first.boundingBox()).y;
+  // A rejected cursor must leave the existing page and retry entry intact.
+  await main.evaluate(state=>window.desktop.floatingChat({...state,before:-1}),previous);
+  await popup.waitForFunction(async()=>(await window.floating.action('state'))?.before===-1);
+  await earlier.click();
+  await transcript.getByRole('alert').waitFor();
+  assert.equal(await transcript.locator('article').count(),16);
+  await main.evaluate(state=>window.desktop.floatingChat(state),previous);
+  await popup.waitForFunction(async()=>(await window.floating.action('state'))?.before>0);
+  await transcript.evaluate(view=>view.scrollTop=0);
   await earlier.click();
   await transcript.getByText('历史消息 33',{exact:true}).waitFor();
+  assert.equal(await transcript.getByRole('alert').count(),0);
   const anchoredTop=(await first.boundingBox()).y;
   assert.ok(Math.abs(previousTop-anchoredTop)<8,'Loading earlier messages should keep the previous message in place');
   const draft=popup.getByLabel('网页对话消息');

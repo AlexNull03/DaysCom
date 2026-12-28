@@ -16,14 +16,12 @@ class SceneWaits:
     def __init__(self, service):
         self.service=service
         self.pending={}
-        self.counts={}
 
     def reserve(self, run_id, seconds):
-        if run_id in self.pending or self.counts.get(run_id,0)>=3:
-            raise Failure("RESOURCE_LIMIT","每轮最多等待三次，已有等待时不能并行注册。")
+        if run_id in self.pending:
+            raise Failure("RESOURCE_LIMIT","已有等待正在进行，请等待它完成或取消。")
         job=WaitJob(seconds)
         self.pending[run_id]=job
-        self.counts[run_id]=self.counts.get(run_id,0)+1
         return job
 
     def release(self,run_id,job):
@@ -34,7 +32,6 @@ class SceneWaits:
         job=self.pending.pop(run_id,None)
         if job:
             job.changed.set()
-        self.counts.pop(run_id,None)
 
     def notify(self, key=None):
         for job in self.pending.values():

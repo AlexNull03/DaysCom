@@ -1,4 +1,4 @@
-const { mkdir, readdir, stat, copyFile, lstat, realpath, rm, readFile } = require('node:fs/promises');
+const { mkdir, readdir, stat, statfs, copyFile, lstat, realpath, rm, readFile } = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -23,7 +23,8 @@ async function keep(root, profile, conversation, file) {
   const folder=evidenceFolder(root,profile,conversation);
   await mkdir(folder, {recursive:true});
   await validateLocation(root,folder);
-  if ((await readdir(folder)).length>=24) throw new Error('本会话已达 24 份素材上限。');
+  const disk=await statfs(folder);
+  if (disk.bavail*disk.bsize<256*1024*1024) throw new Error('磁盘可用空间不足，未保存预览。');
   const info=await stat(file);
   if (!info.isFile() || !info.size || info.size>16*1024*1024) throw new Error('素材过大。');
   await copyFile(file,path.join(folder,key),constants.COPYFILE_EXCL);

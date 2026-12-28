@@ -10,7 +10,7 @@ import { MediaTask } from './services';
 import Memory from './memory';
 import { Exchange } from './exchange';
 import Composer from './composer';
-import { MessageBody } from './message-body';
+import { MessageBody, chronologicalRows } from './message-body';
 import { Recover } from './recover';
 import { Calendar, Diary, Reminders } from './planner';
 import BrowserPane from './browser';
@@ -258,7 +258,9 @@ export default function App() {
         ++R.switchId;
         setConnection('offline');
         setState(previous=>({...previous,runs:[]}));
-        setRows(previous=>previous.map(row=>row.status==='streaming'?{...row,status:'interrupted'}:row));
+        setRows(previous=>previous.map(row=>row.status==='streaming'?{...row,status:'interrupted',
+          body:(row.body ? row.body+'\n\n':'')+'本地服务断开了。已发操作可能已生效，恢复连接后可先核对进度，再接着聊。',
+          blocks:row.blocks?.map(block=>block.status==='running'?{...block,status:'interrupted'}:block)}:row));
         changeVideo(null);
         setApprovals([]);
         setNotice('本地服务连接中断。恢复后可继续查看已经保存的消息。');
@@ -305,7 +307,7 @@ export default function App() {
 
   useLayoutEffect(() => {
     if (R.follow && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [rows]);
+  }, [rows, area]);
 
   useEffect(() => { if (area === 'reader') setReaderUsed(true); }, [area]);
 
@@ -387,7 +389,8 @@ export default function App() {
       const setup = { ...options, mode, online, web: webBinding === id,
         id, model_id: model.id, effort: model.effort, video: position, reading };
       const response = retryId ? await call('chat.retry', { ...setup, run_id: retryId }, epoch) :
-        await call('chat.send', { ...setup, body, client_id: crypto.randomUUID() }, epoch);
+        await call('chat.send', { ...setup, body, client_id: crypto.randomUUID(),
+          continue_run:activeRun?.can_followup ? activeRun.id : undefined }, epoch);
       if (R.current === id && R.epoch === epoch && !retryId) {
         const nextDraft = R.draft === body ? '' : R.draft;
         setLocalDraft(nextDraft, response.draft_revision, '');
@@ -411,7 +414,8 @@ export default function App() {
       epoch: state.epoch, title: conversation?.title || '网页对话', conversationId: current,
       rows: recent, before: rows.length > recent.length || before ? recent[0]?.ordinal ?? null : null,
         page: floatingTab ? {title:floatingTab.title, loading:floatingTab.loading,lastRead:web.lastRead} : null,
-        draft, online, mode, running: Boolean(activeRun), busy: Boolean(activeRun || sending || connection==='offline'),
+        draft, online, mode, running: Boolean(activeRun), canFollowup:Boolean(activeRun?.can_followup),
+        busy: Boolean((activeRun && !activeRun.can_followup) || sending || connection==='offline'),
         problem:notice,
         waiting: sceneWait?.kind==='browser' && sceneWait.conversation_id===current ?
           (sceneWait.label || '等待你操作网页') : null,
@@ -556,20 +560,29 @@ export default function App() {
     await Promise.all([refresh(),reloadChat(id)]);
   }
 
-  async function olderMessages() {
-    const id = R.current;
+  async function olderMessages(remember) {
     if (R.loading || !before) return;
-    R.loading = true;
-    const view = scroller.current;
-    const oldHeight = view.scrollHeight, oldTop = view.scrollTop;
-    R.follow = false;
+    const id=R.current, epoch=R.epoch, seq=R.switchId;
+    R.loading=true;
     try {
-      const data = await call('conversation.messages', { id, before });
-      if (R.current !== id) return;
-      setRows(currentRows => [...data.messages, ...currentRows]);
+      const data=await call('conversation.messages', { id, before }, epoch);
+      if (R.current!==id || R.epoch!==epoch || R.switchId!==seq) return;
+      remember();
+      setRows(currentRows=>[...data.messages,...currentRows]);
       setBefore(data.before);
-      requestAnimationFrame(() => { if (scroller.current === view) view.scrollTop = oldTop + view.scrollHeight - oldHeight; });
-    } finally { R.loading = false; }
+    } finally { R.loading=false; }
+  }
+
+  function olderMainMessages() {
+    return olderMessages(()=>{
+      const view=scroller.current;
+      if (!view) return;
+      const oldHeight=view.scrollHeight, oldTop=view.scrollTop;
+      R.follow=false;
+      requestAnimationFrame(()=>{
+        if (scroller.current===view) view.scrollTop=oldTop+view.scrollHeight-oldHeight;
+      });
+    });
   }
 
   function openSettings(tab, purpose) {
@@ -585,7 +598,7 @@ export default function App() {
     const file=unwrap(await window.desktop.attachment(epoch));
     if (!file || id!==R.current || epoch!==R.epoch) return;
     const line='[本地附件 · '+file.name.replace(/[\r\n]/g,' ')+' · 工作区/'+file.relative.replaceAll('\\','/')+']';
-    if (R.draft.length+line.length+1>20000) { setNotice('附件已复制，草稿过长，未加入附件引用。'); return; }
+    if (R.draft.length+line.length+1>4000000) { setNotice('附件已复制，草稿过长，未加入附件引用。'); return; }
     setLocalDraft([R.draft,line].filter(Boolean).join('\n'));
     focusComposer();
   }
@@ -693,7 +706,7 @@ export default function App() {
     return ()=>{disposed=true;clearInterval(timer);};
   },[state.epoch,connection,contextKey,area,switching,video?.id,videoReading,webReading,state.rights['reader.read']]);
   const approval = approvals[0];
-  const estimate = new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length;
+  const estimate = Math.ceil(new TextEncoder().encode(rows.filter(row => row.status === 'completed').map(row => row.body).join('') + draft).length/3);
   const usage = [...rows].reverse().find(row => row.usage)?.usage;
   const onScroll = () => {
     const element = scroller.current;
@@ -741,8 +754,8 @@ export default function App() {
         : <>
           <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
             {rows.length ? <div className="transcript">
-              {before && <button className="button earlier" onClick={direct(olderMessages)}>加载更早消息</button>}
-              {rows.map(row => <Message key={row.id} row={row} conversation={current} retry={row.id === latest?.id && row.run_id && !activeRun
+              {before && <button className="button earlier" onClick={direct(olderMainMessages)}>加载更早消息</button>}
+              {chronologicalRows(rows).map(row => <Message key={row.id} row={row} conversation={current} retry={row.id === latest?.id && row.run_id && !activeRun
                 ? () => submit({ mode: 'ask', online: false }, row.run_id) : null} />)}
             </div> : <EmptyChat user={user} configured={configured} openUsers={showUsers} openSettings={showSettings}
               suggest={direct(async text => {
@@ -767,7 +780,7 @@ export default function App() {
         </>}
       {connection === 'ready' && !switching && <VideoPlayer key={state.profile ?? 'empty'} shown={area === 'video'}
         asset={video} setAsset={changeVideo} player={player} epoch={state.epoch} allowOpen={Boolean(user)}
-        onAnalysis={summary=>{if (videoBinding && R.current===videoBinding && R.draft.length+summary.length+15<=20000)
+        onAnalysis={summary=>{if (videoBinding && R.current===videoBinding && R.draft.length+summary.length+15<=4000000)
           setLocalDraft([R.draft,'[视频素材分析]\n'+summary].filter(Boolean).join('\n'));}} />}
       {connection === 'ready' && !switching && (readerUsed || area === 'reader') &&
         <Recover key={`reader-recovery/${state.epoch}`} local title="阅读器未能打开" onError={()=>{readerGuard.current=null; readerReference.current=null;}}>
@@ -811,11 +824,11 @@ export default function App() {
     {wide && rightShown && handleDivider('right',rightWidth,setRightWidth)}
     <div className="workbench-float-layer">
       {area==='video' && video && videoChat && videoBinding===current && connection==='ready' && !switching &&
-        <VideoChat key={`video/${current}`} name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
+        <VideoChat key={`video/${state.epoch}/${current}`} before={before} onEarlier={olderMessages} name={conversation?.title ?? '视频对话'} rows={rows} draft={draft} update={setLocalDraft}
           submit={() => submit({})} run={activeRun} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
           stop={direct(() => call('chat.stop', { run_id: activeRun.id }))}
           close={() => setVideoChat(false)} main={() => setArea('chat')} />}
-      {localScene && sceneChat===area && linked?.id===current && <VideoChat key={`${area}/${current}`} scene={activeArea[1]} name={linked.title}
+      {localScene && sceneChat===area && linked?.id===current && <VideoChat key={`${area}/${state.epoch}/${current}`} before={before} onEarlier={olderMessages} scene={activeArea[1]} name={linked.title}
         rows={rows} draft={draft} update={setLocalDraft} run={activeRun} stop={direct(() => call('chat.stop',{run_id:activeRun.id}))}
         submit={() => submit({scene:area})} online={online} setOnline={setOnline} mode={mode} setMode={direct(changeMode)}
         close={() => setSceneChat('')} main={() => setArea('chat')}/>}
@@ -829,7 +842,7 @@ export default function App() {
     {modal === 'workspace' && user && <Workspace state={state} call={call} refresh={refresh} close={() => setModal(null)} />}
     {modal === 'media' && <MediaTask state={state} close={()=>setModal(null)} configure={showModelSettings} insert={direct(async text=>{
       if(!R.current) await newConversation();
-      if(text.length+R.draft.length+1>20000) {setNotice('草稿超过 20000 字符，请先缩短。');return;}
+      if(text.length+R.draft.length+1>4000000) {setNotice('草稿超过 400 万字符，请先缩短。');return;}
       setLocalDraft([R.draft,text].filter(Boolean).join('\n'));setModal(null);setArea('chat');focusComposer();
     })}/>}
     {modal === 'memory' && memoryId && <Memory id={memoryId} call={call} close={()=>setModal(null)}/>}

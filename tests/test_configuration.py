@@ -97,19 +97,34 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
             self.app.model_purpose({"kind": "video", "id": primary["id"], "declared": True})
         self.assertEqual(problem.exception.code, "PROTOCOL_UNSUPPORTED")
 
-    async def test_browser_vision_verification_is_scoped_to_model_route_and_can_be_disabled(self):
+    async def test_image_capability_is_enough_for_direct_read_and_does_not_delegate(self):
         self.provider("vision")
         model=self.model("vision","image-model")
+        other=self.model("vision","text-only")
         provider=self.storage.one("SELECT * FROM provider WHERE id=?","vision")
-        with self.assertRaises(Failure) as needs_confirmation:
-            await self.app.model_browser_vision({"id":model["id"],"enabled":True})
-        self.assertEqual(needs_confirmation.exception.code,"APPROVAL_REQUIRED")
-        self.storage.pref("browser.vision."+model["id"],vision_signature(model,provider))
+        self.assertFalse(self.app.browser_vision_ready(model,provider))
+        self.app.model_purpose({"kind":"image","id":model["id"],"declared":True})
         self.assertTrue(self.app.browser_vision_ready(model,provider))
-        for field, value in (("base_url","https://other.example/v1"),("protocol","responses"),("region","test")):
-            self.assertFalse(self.app.browser_vision_ready(model,{**provider,field:value}))
-        self.assertFalse(self.app.browser_vision_ready({**model,"remote_id":"other"},provider))
-        self.assertEqual(await self.app.model_browser_vision({"id":model["id"],"enabled":False}),{"verified":False})
+        self.assertFalse(self.app.browser_vision_ready(other,provider))
+        self.app.model_purpose({"kind":"image","id":None})
+        self.assertTrue(self.app.browser_vision_ready(model,provider))
+        self.assertTrue(next(v for v in self.app.state({})["models"] if v["id"]==model["id"])["browser_vision"])
+        self.app.model_save({**model,"capabilities":[]})
+        self.assertFalse(self.app.browser_vision_ready(model,provider))
+
+    async def test_old_image_probes_migrate_only_matching_routes_once(self):
+        self.provider("vision")
+        model=self.model("vision","image-model")
+        other=self.model("vision","other-model")
+        provider=self.storage.one("SELECT * FROM provider WHERE id=?","vision")
+        self.storage.pref("browser.vision."+model["id"],vision_signature(model,provider))
+        self.storage.pref("browser.vision."+other["id"],vision_signature(other,{**provider,"region":"elsewhere"}))
+        self.storage.activate(self.profile)
+        self.assertTrue(self.app.browser_vision_ready(model,provider))
+        self.assertFalse(self.app.browser_vision_ready(other,provider))
+        self.assertFalse(self.storage.rows("SELECT * FROM model_purpose"))
+        self.app.model_save({**model,"capabilities":[]})
+        self.storage.activate(self.profile)
         self.assertFalse(self.app.browser_vision_ready(model,provider))
 
     async def test_edit_model_code_and_delete(self):
@@ -177,11 +192,12 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
         scope = AsyncMock()
         client = scope.__aenter__.return_value
         send_media = client.chat.completions.create
-        message = MagicMock(content="视频概要")
+        message = MagicMock(content="视频概要"*6000+"最后一句")
         send_media.return_value = MagicMock(choices=[MagicMock(message=message)])
         with patch("dayscom.extensions.client_for", return_value=scope):
             answer = await self.app.extensions_media({"kind": "video", "path": str(source),
-                "endpoint": "https://example.com/v1", "question": "这个视频讲了什么？"})
-        self.assertEqual(answer["text"], "视频概要")
+                "endpoint": "https://example.com/v1", "question": "这个视频讲了什么？"*600})
+        self.assertEqual(answer["text"],message.content)
+        self.assertNotIn("max_tokens",send_media.await_args.kwargs)
         self.assertEqual(send_media.await_args.kwargs["model"], "video-code")
         self.assertEqual(send_media.await_args.kwargs["messages"][1]["content"][1]["type"], "video_url")

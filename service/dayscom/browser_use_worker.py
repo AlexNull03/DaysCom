@@ -66,7 +66,7 @@ def run():
         try:
             action = request["action"]
             if action == "observe":
-                outcome = safe_structure(str(driver.state(max=2800)))
+                outcome = safe_structure(str(driver.state(max=32000)))
             elif action == "click":
                 outcome = driver.click(request["target"])
             elif action == "type":

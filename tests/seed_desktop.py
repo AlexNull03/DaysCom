@@ -8,22 +8,6 @@ from dayscom.providers import VAULT, vault_delete, vault_write
 from dayscom.storage import Storage, now
 
 
-if sys.argv[1] == "read-vision-probe":
-    import base64
-    from io import BytesIO
-    from PIL import Image, ImageDraw, ImageFont
-
-    image = Image.open(BytesIO(base64.b64decode(sys.argv[2]))).convert("RGB")
-    font = ImageFont.load_default(size=64)
-    digits = {}
-    for digit in "0123456789":
-        sample = Image.new("RGB",(60,100),"white")
-        ImageDraw.Draw(sample).text((30,50),digit,fill="black",anchor="mm",font=font)
-        digits[sample.tobytes()] = digit
-    print("".join(digits[image.crop((x,0,x+60,100)).tobytes()] for x in range(0,360,60)))
-    sys.exit(0)
-
-
 home = Path(sys.argv[2]).resolve() / "profiles-v1"
 storage = Storage(home)
 if sys.argv[1] == "create":
@@ -49,7 +33,7 @@ if sys.argv[1] == "create":
     pdf.showPage()
     pdf.drawString(50, 430, "SAMPLE PAGE 2")
     pdf.save()
-elif sys.argv[1] == "floating-history":
+elif sys.argv[1] in ("floating-history", "scene-history"):
     profile=storage.create_profile("长对话测试")
     storage.activate(profile)
     stamp=now()
@@ -69,6 +53,31 @@ elif sys.argv[1] == "floating-history":
         ))
         db.execute("INSERT INTO message VALUES(?,?,?,?,?,?,?)",("b"*32,conversation,88,"assistant",body,"completed",stamp))
         db.execute("INSERT INTO chat_timeline VALUES(?,?)",("b"*32,json.dumps(blocks,ensure_ascii=False)))
+    if sys.argv[1] == "scene-history":
+        from reportlab.pdfgen.canvas import Canvas
+        sample = Canvas(str(home.parent / "sample.pdf"))
+        sample.drawString(40, 400, "Scene history")
+        sample.save()
+        # Four records, including tool disclosures, materials and Markdown lists.
+        short = "c"*32
+        paragraphs = "第一段。"+"这是测试对话。"*14+"\n\n"+"这里是一段较长的说明。"*13+"\n\n第一段回复结束。"
+        listing = ("**场景对话** 观察窗口内的文字和图片。\n\n" + "继续往下读。"*7 + "\n\n"
+                   + "".join(f"- **第{i}项** " + "检查列表中的一条记录。"*5 + "\n" for i in range(1,4))
+                   + "\n" + "跟随窗口变化。"*12 + "短会话末行")
+        with storage.db as db:
+            db.execute("INSERT INTO conversation(id,title,updated) VALUES(?,?,?)",(short,"短对话样本",stamp))
+            for i, (body,kinds) in enumerate([("一起看看播放进度。",""),(paragraphs,"ttdededete"),
+                                              ("再看一下刚才的记录。",""),(listing,"tet")],1):
+                mid = f"{i+100:032x}"
+                db.execute("INSERT INTO message VALUES(?,?,?,?,?,?,?)",
+                           (mid,short,i,"user" if i%2 else "assistant",body,"completed",stamp))
+                if not kinds:
+                    continue
+                entries = [{"kind":{"d":"diagnostic","t":"tool","e":"evidence"}[kind],"name":"video_analyze",
+                            "key":str(index),"status":"completed","text":"测试素材","output":{"data":"记录"*220}}
+                           for index,kind in enumerate(kinds)]
+                entries.append({"kind":"text","text":body})
+                db.execute("INSERT INTO chat_timeline VALUES(?,?)",(mid,json.dumps(entries,ensure_ascii=False)))
 elif sys.argv[1] == 'read-ocr':
     from pypdf import PdfReader
     assert '2026' in PdfReader(home.parent/'ocr.pdf').pages[0].extract_text()

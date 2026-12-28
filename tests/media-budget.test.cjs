@@ -21,6 +21,14 @@ test('prepare exact duration under the configured provider byte ceiling',async()
     const r=await source.export({id:opened.id,kind:'clip',start:1000,end:5000,maxBytes:limit},1,output);
     assert.ok(Math.abs(r.duration-4000)<=200);
     assert.ok((await stat(output)).size<limit);
+    const {keep,lookup}=require('../desktop/evidence.cjs');
+    const store=[folder,'a'.repeat(32),'b'.repeat(32)];
+    const previews=[];
+    for(let i=0;i<26;i++) previews.push(await keep(...store,output));
+    assert.equal(new Set(previews).size,26);
+    for(const id of [previews[0],previews.at(-1)]){
+      assert.equal((await stat(await lookup(...store,id))).size,(await stat(output)).size);
+    }
     await assert.rejects(source.export({id:opened.id,kind:'clip',start:0,end:5000,maxBytes:30000},1,path.join(folder,'refused.mp4')),
       {code:'RESOURCE_LIMIT'});
   } finally {

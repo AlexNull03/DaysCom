@@ -77,16 +77,16 @@ class Extensions:
         if self.integration(name)!=(address,secret):
             raise Failure('STALE_TARGET','服务已更换。')
         headers={'Authorization':'Bearer '+secret}
-        async with httpx.AsyncClient(timeout=25,headers=headers,trust_env=False,follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=self.advanced()["model_idle_seconds"] or None,headers=headers,trust_env=False,follow_redirects=False) as client:
             if name=='Tavily':
                 response=await client.post(address+'/search',json={'query':value,'max_results':6})
                 response.raise_for_status()
-                return [{'url':r['url'],'title':r['title'],'summary':r['content'][:1400]} for r in response.json()['results'][:6]]
+                return [{'url':r['url'],'title':r['title'],'summary':r['content']} for r in response.json()['results'][:6]]
             if name=='Firecrawl':
                 response=await client.post(address+'/scrape',json={'url':value,'formats':['markdown']})
                 response.raise_for_status()
                 text=response.json()['data']['markdown']
-                return {'url':value,'text':text[:18000],'truncated':len(text)>18000}
+                return {'url':value,'text':text,'truncated':False}
             response=await client.post(address+'/extract/task',json={'url':value,'is_ocr':True})
             response.raise_for_status()
             task=response.json().get('data',{}).get('task_id')
@@ -113,7 +113,7 @@ class Extensions:
         model, provider = self.resolve_purpose(kind, params.get('model'))
         if params.get('endpoint')!=provider['base_url']:
             raise Failure('STALE_TARGET','供应商配置发生变化，请重新确认。')
-        question=validate_text(params.get('question',''),'任务内容',3500)
+        question=validate_text(params.get('question',''),'任务内容',100000)
         epoch=self.epoch
         source = Path(params['path'])
         limit = 16 * 1024 * 1024
@@ -127,13 +127,13 @@ class Extensions:
         if len(payload) > limit:
             raise Failure('RESOURCE_LIMIT', '文件已超出 16 MiB。')
         try:
-            async with client_for(provider) as client,asyncio.timeout(60):
+            async with client_for(provider,self.advanced()["model_idle_seconds"] or None) as client:
                 remote=model_code(provider['base_url'],model['remote_id'])
                 answer = await parse_media(client, provider, remote, kind, source.name, mime, payload, question)
                 if epoch!=self.epoch or not isinstance(answer,str) or not answer.strip():
                     raise Failure('EMPTY_RESPONSE','当前任务没有可用文本。')
                 from .pdf_text import suspect_text
-                return {'text':answer[:20000], 'source':{'file':'provider_pdf','image':'provider_image','video':'provider_video'}[kind],
+                return {'text':answer, 'source':{'file':'provider_pdf','image':'provider_image','video':'provider_video'}[kind],
                         **({'warning':'模型结果含疑似无效字符。可改用选页 PNG，让图片理解模型读取页面。'}
                            if kind=='file' and suspect_text(answer) else {})}
         except Failure:
@@ -158,7 +158,7 @@ async def parse_media(client, provider, remote, kind, filename, mime, payload, q
                 {'role': 'system', 'content': instructions},
                 {'role': 'system', 'content': f'fileid://{artifact.id}'},
                 {'role': 'user', 'content': question},
-            ], max_tokens=1600)
+            ])
             return response.choices[0].message.content
         except Exception as error:
             if getattr(error,'status_code',None) in (400,404,422):
@@ -178,7 +178,7 @@ async def parse_media(client, provider, remote, kind, filename, mime, payload, q
         else:
             part = {'type':'input_file', 'filename':filename, 'file_data':url}
         agent = Agent(name='视觉与文件理解', instructions=instructions, model=OpenAIResponsesModel(remote,client),
-                      model_settings=ModelSettings(max_tokens=1600,store=False))
+                      model_settings=ModelSettings(store=False))
         response = await Runner.run(agent,input=[{'role':'user','content':[{'type':'input_text','text':question},part]}],
                                     max_turns=1,run_config=RunConfig(tracing_disabled=True))
         return response.final_output
@@ -190,5 +190,5 @@ async def parse_media(client, provider, remote, kind, filename, mime, payload, q
         if kind == 'video' and bailian:
             part['fps'] = 2
     response = await client.chat.completions.create(model=remote,messages=[{'role':'system','content':instructions},
-        {'role':'user','content':[{'type':'text','text':question},part]}],max_tokens=1600)
+        {'role':'user','content':[{'type':'text','text':question},part]}])
     return response.choices[0].message.content

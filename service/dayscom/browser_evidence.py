@@ -10,7 +10,7 @@ from .tool_diagnostics import hint
 from .tool_records import safe_text
 
 CLICK = {"click", "click_at", "visual_click", "canvas_click"}
-RECOVERABLE = {"VISUAL_TARGET_MISS", "VISUAL_TARGET_STALE", "PAGE_LOADING", "EMPTY_RESPONSE", "INVALID_ARGUMENT"}
+RECOVERABLE = {"OBSERVATION_REQUIRED","TARGET_FORMAT","TARGET_AMBIGUOUS","TARGET_NOT_FOUND","TARGET_OBSCURED","VISUAL_TARGET_MISS", "VISUAL_TARGET_STALE", "PAGE_LOADING", "EMPTY_RESPONSE", "INVALID_ARGUMENT"}
 STOP_RETRY = {"PERMISSION_DENIED","APPROVAL_REQUIRED","APPROVAL_EXPIRED","STALE_TARGET","CANCELLED",
               "BROWSER_NOT_VISIBLE","BROWSER_PAUSED","BROWSER_WAIT_TIMEOUT","BROWSER_ENGINE_UNAVAILABLE","RESULT_UNKNOWN",
               "TOOL_FAILED","PAGE_LOAD_FAILED","NAVIGATION_UNCONFIRMED","RESOURCE_LIMIT"}
@@ -33,7 +33,7 @@ TOOL_CLAIM = re.compile(r"(?:我(?:刚刚?|已经|已)?|已|已经)(?:调用|使
 def browser_history(history):
     """Keep the user's dialogue. Past web replies cannot certify current page state."""
     messages=[]
-    for row in history[-48:]:
+    for row in history:
         if row["role"]=="assistant" and row.get("config"):
             try:
                 config=json.loads(row["config"])
@@ -56,9 +56,8 @@ class BrowserEvidence:
     dispatched: bool = False
     scrolled: bool = False
     clicked: bool = False
-    blocked_scroll: tuple | None = None
-    last_view: tuple | None = None
-    same_views: int = 0
+    sent_inputs: int = 0
+    view_error: str = ""
     navigated: bool = False
     observed: bool = False
     analyzed: bool = False
@@ -70,17 +69,18 @@ class BrowserEvidence:
     last_observe: tuple | None = None
     retry_blocked: bool = False
     browser_record: bool = False
-    last_stall: tuple | None = None
-    stalls: int = 0
     stop_reason: str = ""
     last_tool_code: str = ""
     reply_only: str = ""
+    needs_observation: bool = False
 
     def historical_note(self):
         page=self.latest or {}
         title=page.get("title") or page.get("origin")
         notes=["当时读取了 "+safe_text(title,120)+"。"] if title and self.observed else []
-        if (self.reply_only or self.stop_reason) and (self.dispatched or self.reply_only=="RESULT_UNKNOWN"):
+        if self.sent_inputs:
+            notes.append(f"当时发出 {self.sent_inputs} 次输入，不能据此推算完成的目标数。")
+        if (self.reply_only or self.stop_reason or self.last_error or self.needs_observation) and (self.dispatched or self.reply_only=="RESULT_UNKNOWN"):
             notes.append("上一轮网页输入可能已生效。先读当前页面，别重复发送上一轮的动作。")
         return "".join(notes)+"网页状态需重新读取。" if notes else ""
 
@@ -95,9 +95,12 @@ class BrowserEvidence:
         if self.captured:
             parts.append("网页截图已保存，可打开查看。")
         if self.reply_only:
-            parts.append(self.stop_reason or hint(self.reply_only))
+            if self.reply_only in {"STALE_TARGET","VISUAL_TARGET_STALE"}:
+                parts.append("刚才的画面已经失效，我没法确认还是原来的操作目标。请选中想继续的页面，我会先核对现状，不重发之前的操作。")
+            else:
+                parts.append(self.stop_reason or hint(self.reply_only))
         if self.dispatched:
-            parts.append("先前的网页输入已发送，结果仍待核对。")
+            parts.append(f"这次已发送 {self.sent_inputs} 次网页输入，结果仍待核对。")
         elif self.reply_only=="RESULT_UNKNOWN":
             parts.append("网页输入可能已生效，我没有重发。")
         elif self.navigated:
@@ -106,51 +109,20 @@ class BrowserEvidence:
             parts.append("我尝试了滚动，还没有确认目标操作。")
         return "".join(dict.fromkeys(parts))
 
-    def track_page(self, action, item):
-        if action=="scroll":
-            self.scrolled |= bool(item.get("sent") or item.get("scrolled"))
-            if item.get("scrolled") is False:
-                key=(item.get("scope"),item.get("direction"),item.get("after"))
-                if self.blocked_scroll==key:
-                    self.stop_reason="连续同向滚动没有带来位移。可以换用页面控件，或核对当前画面再继续。"
-                    self.prepare_reply("NO_PROGRESS")
-                self.blocked_scroll=key
-                return
-        if action=="observe":
-            if item.get("reused"):
-                return
-            view=(item.get("structure") or item.get("text"),item.get("viewport"),
-                  item.get("controls"),item.get("player"),item.get("surfaces"))
-            self.same_views=self.same_views+1 if self.last_view==view else 1
-            self.last_view=view
-            if self.same_views>=4:
-                self.stop_reason="连续观察没有发现新的可读内容。可以换用当前画面或等页面变化再继续。"
-                self.prepare_reply("NO_PROGRESS")
-            return
-        self.last_view=self.blocked_scroll=None
-        self.same_views=0
-
     def track_progress(self, operation, args, code, payload):
-        action=args.get("action") or operation
         self.last_tool_code=code
         if code=="RESULT_UNKNOWN":
             self.stop_reason=hint(code)
             self.prepare_reply(code)
-        if operation=="browser_task":
-            for step in payload.get("steps",[]):
-                self.track_page(step["action"],step)
-        elif code=="OK":
-            self.track_page(action,payload)
-        if code in ("IMAGE_UNCHANGED","CAPABILITY_UNVERIFIED") or payload.get("reused") or code in RECOVERABLE:
-            signature=(action,args.get("target"),args.get("value"),code,args.get("steps"))
-            self.stalls=self.stalls+1 if self.last_stall==signature else 1
-            self.last_stall=signature
-            if self.stalls>=3:
-                self.stop_reason="网页步骤连续返回相同结果，已停止重复操作。"
-                self.prepare_reply("NO_PROGRESS")
-        else:
-            self.last_stall=None
-            self.stalls=0
+        # Corrections, repeated observations and waiting are not terminal events.
+        steps=payload.get("steps",[]) if operation=="browser_task" else [payload]
+        for step in steps:
+            if step.get("scrolled") is False:
+                step["guidance"]="没有位移。核对边界，换控件、取图或等待变化，不再同向滚动。"
+            if step.get("reused"):
+                step["guidance"]="页面和问题未变。沿用结果，换关键词或等待变化。"
+            if step.get("action",args.get("action"))=="scroll":
+                self.scrolled |= bool(step.get("sent") or step.get("scrolled"))
 
     def interrupted(self, reason):
         if self.dispatched or self.navigated:
@@ -178,6 +150,11 @@ class BrowserEvidence:
 
     def record(self, operation, args, code, data=None):
         payload = data or {}
+        if code=="FOLLOWUP_PENDING" and not payload.get("steps"):
+            return
+        if operation=="browser_act_view":
+            # Successful input was recorded before capturing its follow-up image.
+            operation="browser_view" if payload.get("sent") or code=="CAPABILITY_UNVERIFIED" else "browser"
         if operation=="browser_task":
             self.browser_record=True
             for step in payload.get("steps",[]):
@@ -186,30 +163,43 @@ class BrowserEvidence:
                     self.navigated=True
                 if action in ("click","type","key","point") and step.get("sent"):
                     self.dispatched=True
+                    self.sent_inputs+=1
                     self.clicked |= action in ("click","point")
                 if action!="tabs":
                     self.observed=bool(step.get("observed"))
+                    if self.observed:
+                        self.view_error=""
                     self.analyzed=False
                     self.latest=step.get("page") if self.observed else None
                     self.observation=None
             code=payload.get("reason") or code
+            if payload.get("state")=="interrupted" and any(step.get("sent") for step in payload.get("steps",[])):
+                self.needs_observation=True
+            elif self.observed:
+                self.needs_observation=False
             self.track_progress(operation,args,code,payload)
-            self.last_error= "" if code=="OK" else code
+            self.last_error= "" if code in {"OK","FOLLOWUP_PENDING"} else code
             self.retry_blocked=bool(self.reply_only) or code in STOP_RETRY
             self.recovery=code if code in RECOVERABLE else ""
-            if payload.get("state")=="interrupted" and (self.dispatched or self.navigated):
+            if payload.get("state")=="interrupted" and code in ("RESULT_UNKNOWN","NAVIGATION_UNCONFIRMED","CANCELLED","BROWSER_PAUSED","PERMISSION_DENIED"):
                 self.prepare_reply(code)
             return
         if operation in ("browser_view","browser_analyze_image"):
             self.browser_record=True
             self.track_progress(operation,args,code,payload)
-            if code in VISION_ERRORS and not (operation=="browser_view" and code=="CAPABILITY_UNVERIFIED"):
+            if operation=="browser_view":
+                self.view_error="" if code=="OK" else code
+            if payload.get("observation_failed") and code in {"CANCELLED","PERMISSION_DENIED","STALE_TARGET","BROWSER_PAUSED"}:
+                self.prepare_reply(code)
+            elif code in VISION_ERRORS and not (operation=="browser_view" and code in {"CAPABILITY_UNVERIFIED","MEDIA_UNAVAILABLE","RESOURCE_LIMIT"}):
                 self.prepare_reply(code,preview=payload.get("preview") is True)
             elif operation=="browser_view" and code=="OK":
+                self.needs_observation=False
                 self.captured |= payload.get("preview") is True
                 if not payload.get("reused"):
                     self.analyzed=False
                 self.latest=payload.get("page") or self.latest
+                self.last_error=self.recovery=""
             return
         web_capture = operation=="scene_capture" and args.get("source")=="browser"
         if operation=="browser" or web_capture:
@@ -229,7 +219,7 @@ class BrowserEvidence:
             elif self.intent == "capture":
                 self.last_error = code
             return
-        if operation=="scene_wait" and args.get("kind")=="browser_input":
+        if operation=="scene_wait" and args.get("kind")=="browser_input" and payload.get("status")!="message":
             self.observation=None
             self.observed=self.analyzed=False
             self.latest=None
@@ -251,14 +241,18 @@ class BrowserEvidence:
                 self.observation = payload
                 self.last_observe = (args.get("target",""),args.get("value","").strip())
                 self.observed = True
+                self.needs_observation = False
                 self.latest = payload if payload.get("tab_id") is not None else self.latest
             return
         if action in NAV and code == "OK":
             self.navigated = True
+        if code in ("STALE_TARGET","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS") and self.dispatched:
+            self.needs_observation=True
         if action in CLICK or action in NAV or action in ("scroll","input","select","game_key"):
             self.last_error = "" if code == "OK" else code
         if action in CLICK | {"input","select","game_key"} and code == "OK":
             self.dispatched = True
+            self.sent_inputs+=1
             self.clicked |= action in CLICK
         if code == "OK" and action != "chrome_list":
             self.observed = self.analyzed = self.captured = False
@@ -269,18 +263,21 @@ class BrowserEvidence:
     def answer(self, text):
         if self.stop_reason:
             return self.stop_reason
+        if self.view_error and not self.analyzed and (not self.observed or SCREEN_CLAIM.search(text)):
+            return self.recovery_summary()+hint(self.view_error)
         if self.last_error or self.recovery:
-            sent = "先前的网页输入已发送，后续步骤未完成。" if self.dispatched else "这轮网页操作没有完成。"
+            sent = f"这次已发出 {self.sent_inputs} 次网页输入，后续步骤未完成。" if self.dispatched else "这轮网页操作没有完成。"
             # Unverified model text must not replace or embellish the driver's diagnosis.
             code=self.last_error or self.recovery
             if code=="INVALID_ARGUMENT":
                 return sent+"工具参数没有通过检查。可以按工具卡标出的步骤修正，我会先核对已执行的部分。"
-            return sent+hint(code)
+            next_step="告诉我继续时，我会先核对页面，不重发先前输入。" if self.dispatched else ""
+            return sent+hint(code)+next_step
         if not self.browser_record and TOOL_CLAIM.search(text):
             return "这轮没有浏览器工具调用记录，无法确认网页状态或操作结果。"
         if self.intent == "capture" and not self.captured:
             return "本轮没有取得可打开的截图。"
-        if self.intent == "observe" and not self.observed:
+        if self.intent == "observe" and not (self.observed or self.analyzed):
             return "本轮没有读取到当前网页。"
         if self.intent == "navigate" and self.mode=="ask" and not self.navigated:
             return "当前是禁止执行模式，未发出导航。可切换到询问执行或自由执行。"
@@ -293,7 +290,7 @@ class BrowserEvidence:
                 return "当前是禁止执行模式，没有点击。可以在输入栏切换到询问执行或自由执行。"
             return "这轮没有可核实的点击记录。请保持目标页面可见，再指定要点的入口。"
         if (self.dispatched or self.navigated) and not (self.observed or self.analyzed):
-            return "已发送网页操作，还没有读取操作后的页面，无法确认结果。"
+            return "已发送网页操作，还没有读取操作后的页面，无法确认结果。告诉我继续时，我会先核对当前页面。"
         if not (self.observed or self.analyzed) and PAGE_CLAIM.search(text):
             return "这轮没有取得当前页面的观察结果，暂时无法确认页面内容。"
         if SCREEN_CLAIM.search(text) and not self.analyzed:

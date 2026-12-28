@@ -54,7 +54,7 @@ const methods = new Set([
   'hello', 'profile.list', 'profile.create', 'profile.activate', 'profile.rename', 'profile.delete', 'state',
   'conversation.new', 'conversation.messages', 'conversation.draft', 'conversation.rename',
   'conversation.archive', 'conversation.delete', 'provider.save', 'provider.models', 'provider.delete',
-  'model.save', 'model.select', 'model.purpose', 'model.quick', 'model.delete', 'model.browser_vision', 'chat.send', 'chat.stop', 'chat.retry',
+  'model.save', 'model.select', 'model.purpose', 'model.quick', 'model.delete', 'chat.send', 'chat.stop', 'chat.retry',
   'tool.decide', 'tool.audit', 'workspace.action', 'workspace.clear',
 ]);
 
@@ -79,7 +79,7 @@ function notify(value) {
       if (data?.page) browser.control.validate(value.grant,data.page);
       if (activeMedia.has(value.trace)) await owner.send('media.complete', { trace: value.trace, data }, value.epoch);
     }).catch(error => owner.send('media.complete', {
-      trace: value.trace, code: mediaErrors.has(error.code)?error.code:'MEDIA_UNAVAILABLE',
+      trace: value.trace, change:error.change, code: mediaErrors.has(error.code)?error.code:'MEDIA_UNAVAILABLE',
       error: /[\u3400-\u9fff]/.test(error.message) && (!error.code || mediaErrors.has(error.code))
         ? error.message.slice(0,180) : '媒体已更换、未授权或超出接口大小限制。请检查原文件及范围。',
     }, value.epoch).catch(() => {}));
@@ -109,15 +109,16 @@ function notify(value) {
         const unchanged=value.check_observation ?
           await control.observationCurrent(value.run_id,value.grant,value.expected) : undefined;
         return {grant,page:control.publicPage(),unchanged};
-      })().then(data=>reply({data}),error=>reply({failed:true,code:error.code,reason:error.message}));
+      })().then(data=>reply({data}),error=>reply({failed:true,code:error.code,reason:error.message,change:error.change}));
       return;
     }
     const controller=new AbortController();
     browserOperations.set(value.trace,controller);
-    const operation=value.driver ? browser.control.framework.handle({...value,signal:controller.signal})
+    const operation=value.watch_input ? browser.control.session.watchInput(value.grant,value.expected,controller.signal)
+      : value.driver ? browser.control.framework.handle({...value,signal:controller.signal})
       : value.wait_seconds ? browser.control.waitForInput(value.grant,value.run_id,value.wait_seconds,controller.signal)
       : browser.control.run({...value,signal:controller.signal});
-    operation.then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code,
+    operation.then(data => reply({ data })).catch(error => reply({ failed: true, code:error.code, change:error.change,
       reason:/[\u3400-\u9fff]/.test(error.message)?error.message.slice(0,160):'网页操作失败，请重新观察当前页面。' })).finally(()=>browserOperations.delete(value.trace));
     return;
   }
@@ -421,7 +422,7 @@ if (!app.requestSingleInstanceLock()) {
       if (action === 'evidence' && floatingState) return openEvidence(floatingState.conversationId,data);
       if (['draft','send','stop','main','close','online','mode'].includes(action) && floatingState) {
         notify({ event: 'floating.action', epoch: profileEpoch, action,
-          body: typeof data === 'string' ? data.slice(0, 20000) : undefined, conversation_id: floatingState.conversationId });
+          body: typeof data === 'string' ? data : undefined, conversation_id: floatingState.conversationId });
       }
       return null;
     });

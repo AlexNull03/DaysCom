@@ -37,9 +37,9 @@ class ToolContext:
     timeline: object | None = None
     browser_evidence: object | None = None
     browser_vision: BrowserVision | None = None
-    failure_count: int = 0
-    failure_key: tuple | None = None
     tool_problem: str = ""
+    followups: object | None = None
+    publish_text: object | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +51,7 @@ class Definition:
 
 
 PATH = {"type": "string", "description": "相对于用户选定工作目录的路径。目录列表用 . 表示根。"}
+CURSOR = {"type":"integer","minimum":0,"description":"首次填 0，继续读取传上次返回的 next_cursor。"}
 DEFINITIONS = (
     Definition('net_lookup','联网后使用独立检索 Tavily、网页正文 Firecrawl 或 MinerU URL 解析任务。需要单独凭据、联网开关和本轮执行授权。','net_lookup',{
         'service':{'type':'string','enum':['Tavily','Firecrawl','MinerU']},
@@ -63,7 +64,7 @@ DEFINITIONS = (
     Definition("planner_context","查看本轮会话已挂载的日历／日记、读写开关与指定时区的当地日期。不读取用户正文。","planner_context",{
         "zone":{"type":"string","description":"IANA 时区，如 Asia/Shanghai；不确定请询问，不要猜测。"}
     }),
-    Definition("planner_query", "在已挂载会话按日期查询日历或日记，主窗口和场景浮窗均可用。读取和外发须获准，最多 20 项。", "planner_query", {
+    Definition("planner_query", "在已挂载会话按日期查询日历或日记，主窗口和场景浮窗均可用。读取和外发须获准，返回指定日期查询的条目。", "planner_query", {
         "kind":{"type":"string","enum":["calendar","diary"]},
         "day":{"type":"string","description":"YYYY-MM-DD 格式的日期"},
         "zone":{"type":"string","description":"如 Asia/Shanghai 的 IANA 时区"},
@@ -76,25 +77,26 @@ DEFINITIONS = (
         "image_id":{"type":"string","description":"截图工具返回的 image_id。同一会话的 PNG。"},
         "rectangles":{"type":"string","description":"JSON 数组，每项为原图像素 [x,y,宽,高]，最多 24 项。原点在左上角。"},
     }),
-    Definition("scene_wait","等待当前场景的明确变化。只在用户邀请接力或要求等候时使用。不采图、不轮询模型。返回 ready 或 timeout，不代表已看见变化内容。网页点击后可等用户操作，再重新取证。", "scene_wait",{
+    Definition("scene_wait","等待阅读翻页、视频位置或真人接手。browser_input 只等真人鼠标或键盘，检测不到电脑对手、网页脚本、动画或异步响应。自动变化用 browser_act_view 的 settle_ms 或 wait_text。ready 后重读，timeout 只表示未收到对应事件。", "scene_wait",{
         "kind":{"type":"string","enum":["browser_input","reader_page","video_position"]},
         "value":{"type":"integer","description":"视频填写要到达的毫秒数，浏览器和阅读填 0。"},
-        "seconds":{"type":"integer","description":"1 到 45 秒，单轮最多三次。"},
+        "seconds":{"type":"integer","description":"单次 1–86400 秒，按用户约定等待。同时只能有一个等待，可停止。"},
+        "say":{"type":"string","description":"等待真人前想对用户说的一句短话，无需说话填空字符串。用户发消息也会唤醒等待。"},
     }),
-    Definition("browser_task", "开启 Browser Use 后执行已授权的连续操作，每组 1–8 步。可将 open、scroll、key 等和末尾 observe 合并，不再单独重复观察。click/type 用本工具最近 observe 的控件编号，switch_tab/close_tab 用 tabs 的标签 ID。point 用 browser_view 直读的 vision.id 与图像像素 x,y。wait_input 等真人，wait_text 等文字。静态错参不派发，按提示修正。中途失败先核对已完成步骤，不重放整组。scrolled=false 时不要同向重试。画面信息不足优先 browser_view。", "browser_task", {
+    Definition("browser_task", "Browser Use 已授权的已知步骤，一组可连续执行。例如 open、wait_text、observe。click/type 只认最近一次本工具 observe 的 [编号] 或唯一全名，每次输入后先 observe 再定位。未知目标不要预填。一批最多一个 point，只用当前新图的 vision.id。连续点击用 browser_act_view 逐次取新图。wait_input 只等真人，网页自动响应等 wait_text 或用操作后看图。静态错参整组未发，interrupted 看 steps 和 failed_step，只纠正未完成部分。", "browser_task", {
         "goal":{"type":"string","description":"用户要达成的当前目标。"},
-        "steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{
+        "steps":{"type":"array","minItems":1,"items":{"type":"object","properties":{
             "action":{"type":"string","enum":list(ACTIONS)},
             "target":{"type":"string","description":"控件编号、标签 ID、vision.id 或等待的文字。scroll、observe 留空。key 填字母、数字或 "+"、".join(NAMED_KEYS)+"。"},
-            "value":{"type":"string","description":"scroll 填 down、up 或 1–1800 像素，向上为负，如 -400。key 短按留空或填 0–1000 毫秒。wait_input/wait_text 填 1–45 秒。open 填网址或搜索词，type 填文字，point 填 x,y。其余留空。"},
+            "value":{"type":"string","description":"scroll 填 down、up 或 1–99999999 像素，向上为负，如 -400。key 短按留空或填 0–60000 毫秒。wait_input/wait_text 填 1–86400 秒。open 填网址或搜索词，type 填文字，point 填 x,y，同批禁止第二个 point。其余留空。"},
         },"required":["action","target","value"],"additionalProperties":False}},
     }),
-    Definition("browser_action", "只读查看用 observe。共享整页时可用返回的 next_cursor 继续读本页，value 可填关键词。普通多步操作优先 browser_task。需要看画面时用 browser_view，凭当前有效的 vision.id 用 visual_click 操作可核实的画布或入口。页面或视口变化后重新观察。操作后核对实际结果。", "browser", {
+    Definition("browser_action", "查看网页结构、操作单个控件或标签。observe 首次 target、value 留空。按名称找控件用 value 筛选，编号不因筛选改变。controls_limited 时原样传 next_controls 续查并保留 value，整页正文用 next_cursor。click/input/select 用最近本工具返回的完整 target 或唯一全名。未授权只读。需要连续看图操作用 browser_act_view。", "browser", {
         "action": {"type":"string", "enum":["observe", "open_observe", "click", "click_at", "visual_click", "canvas_click", "scroll", "input", "select", "game_key", "chrome_list", "chrome_new",
             "chrome_switch", "chrome_move", "chrome_close", "chrome_address", "chrome_back", "chrome_forward", "chrome_refresh"],
             "description":"网页观察、点击、滚动、输入、选择；或浏览器标签列表、新建、切换、排序、地址栏搜索／打开、前进、后退、刷新"},
-        "target": {"type":"string", "description":"DOM 控件标识、标签 ID、截图 vision.id 或整页观察 next_cursor。无目标留空。"},
-        "value": {"type":"string", "description":"scroll 的 target 留空，value 填 up、down 或 1–1800 像素，向上为负。scrolled=false 时换方法。visual_click 或 canvas_click 填送达图像的像素 x,y。click_at 填网页 CSS 坐标 x,y，须命中指定控件。普通按键用 browser_task 的 key。"},
+        "target": {"type":"string", "description":"如 12:下一页 或唯一全名 下一页，不单填序号。标签用标签 ID。visual_click 用 vision.id。observe 续读传 next_controls 或 next_cursor。无目标留空。"},
+        "value": {"type":"string", "description":"scroll 的 target 留空，value 填 up、down 或 1–99999999 像素，向上为负。scrolled=false 时换方法。visual_click 或 canvas_click 填送达图像的像素 x,y。click_at 填网页 CSS 坐标 x,y，须命中指定控件。普通按键用 browser_task 的 key。"},
     }),
     Definition("video_position", "读取本次提问时刻获准的视频名称、播放时间和总时长，单位毫秒。只描述位置。未授权时返回 PERMISSION_DENIED。", "video_position", {}),
     Definition("video_analyze", "分析选定视频区间（毫秒）；-1/-1 为整段。先用 video_position 获取当前进度，并优先选当前附近 5–15 秒。RESOURCE_LIMIT 时缩小范围，或用 scene_capture(video,png,-1,-1,问题) 看当前帧；不要在失败时声称已观看。确认过期后等待用户决定，不自动重复申请。", "video_analyze", {
@@ -105,10 +107,18 @@ DEFINITIONS = (
     Definition("document_analyze", "将挂载文档的 PDF 交给已配置的原生文件模型。最多 16 MiB。原文含图表时优先标明页码。", "document_analyze", {
         "question": {"type": "string", "description": "需要分析的问题"},
     }),
-    Definition("browser_view", "网页结构不足时由当前挂载的主智能体看当前画面，例如需要判断画布局面或视频帧。无参数。经授权后向已验证的当前模型附一次网页 PNG。未验证返回 CAPABILITY_UNVERIFIED，可继续读网页结构。专项目的需显式使用 browser_analyze_image。直接看图完成且目标仍有效时，可凭 vision.id 执行 visual_click。", "browser_view", {}),
+    Definition("browser_view", "主智能体直接看当前网页。用户要求看图、判断位置、游戏局面、视频或结构不足时直接调用，不需要先 observe。向当前声明支持图片的模型发送本机可见区域 PNG。每张图只用于一次操作。已随操作返回新图时不要重复取图。无图片能力可读结构，禁止自动委派。", "browser_view", {}),
+    Definition("browser_act_view", "按图操作的首选工具。一次输入并把操作后的本地 PNG 交给主模型。先选后放等连续操作每次使用最新图。自动响应通过 settle_ms 等待后看新图，勿再等真人。需 Browser Use 操作和图片授权。sent 仅表示已派发，核对新图和可见控件变化。勿重发动作。", "browser_act_view", {
+        "action":{"type":"string","enum":["visual_click","click","scroll"]},
+        "target":{"type":"string","description":"visual_click 用最近一次直读的 vision.id，使用一次即失效。click 用 browser_action 最近观察的完整 target 或唯一名称。滚动留空。"},
+        "value":{"type":"string","description":"visual_click 填送达图像的像素 x,y，例如 320,240。click 留空。scroll 填 up、down 或非零有符号整数像素。"},
+        "wait_for_user":{"type":"integer","minimum":0,"maximum":86400,"description":"轮到真人时等对方输入再取图，秒数按需要指定。自己还要接着操作、网页自动应答或不等填 0。"},
+        "say":{"type":"string","description":"可随操作简短接话或邀请对方，未经核实不要宣称完成，无需说话填空字符串。"},
+        "settle_ms":{"type":"integer","minimum":0,"maximum":60000,"description":"输入后等界面更新再取图的毫秒数。即时反馈 0，动画例如 350，网页自动应答例如 1500。"},
+    }),
     Definition("browser_analyze_image", "把独立的读图问题委派给配置中的图片理解模型，例如辨认难读的文字或复核细节。仅主智能体可调用，需已授权网页和执行许可。只分析本会话已保存的网页 PNG，不重新截图。返回文字与素材编号，不提供点击凭证。缺配置或失败时报告实际状态。", "browser_analyze_image", {
         "image_id":{"type":"string","description":"截图或直接看图工具返回的网页 PNG 编号。用户指的是本会话最近保存的网页截图时填 latest。"},
-        "question":{"type":"string","description":"独立明确的视觉问题，去空格后 1 到 3200 字符。"},
+        "question":{"type":"string","description":"独立明确的视觉问题，去空格后 1 到 64000 字符。"},
     }),
     Definition("scene_capture","提取获准挂载的素材。网页 PNG 只保存本地，填写 browser/png、起止均 -1、question 为空。网页 PNG 带问题会拒绝。要看当前网页用 browser_view，独立分析已有截图用 browser_analyze_image。其他素材留空问题只保存，非空按授权交给对应理解模型。", "scene_capture",{
         "source":{"type":"string","enum":["video","reader","browser"]},
@@ -123,17 +133,17 @@ DEFINITIONS = (
         "marks":{"type":"boolean","description":"是否将当前批注叠加到副本"},
         "question":{"type":"string","description":"仅本地取证留空，分析时传入问题"},
     }),
-    Definition("workspace_list", "查看允许目录的内容。最多返回 200 项。按执行模式确认，越界返回 PATH_OUTSIDE_SCOPE。", "list", {"path": PATH}),
-    Definition("workspace_read", "读取 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。最多 4 MiB 和 20,000 字符。按执行模式确认，找不到时返回 NOT_FOUND。", "read", {"path": PATH}),
+    Definition("workspace_list","列出允许目录，按执行模式确认。truncated 为真时按 next_cursor 继续读取同一目录。越界返回 PATH_OUTSIDE_SCOPE。","list",{"path":PATH,"cursor":CURSOR}),
+    Definition("workspace_read","分段读取 32 MiB 内 UTF-8 文本或提取 DOCX、PPTX、PDF 正文。按执行模式确认。truncated 为真时用 next_cursor 续读同一文件，找不到时返回 NOT_FOUND。","read",{"path":PATH,"cursor":CURSOR}),
     Definition("workspace_mkdir", "在选定工作区创建目录。仅询问执行或自由执行。父目录必须存在。", "mkdir", {"path": PATH}),
-    Definition("workspace_write", "写入 UTF-8 文本或生成新的 DOCX、PPTX、PDF，也可将代码保存为待审文件。最多 20,000 字符。仅询问执行或自由执行。富文本不覆盖。", "write",
+    Definition("workspace_write", "写入 UTF-8 文本或生成新的 DOCX、PPTX、PDF，也可将代码保存为待审文件。最多 400 万字符。仅询问执行或自由执行。富文本不覆盖。", "write",
                {"path": PATH, "text": {"type": "string", "description": "完整内容。PPTX 中每页首行为标题，换页用 form feed。"},
                 "overwrite": {"type": "boolean", "description": "是否允许覆盖已存在的 UTF-8 文本。"}}),
     Definition("workspace_move", "在选定工作区内移动文件且不覆盖目标。仅询问执行或自由执行。目标变更返回 STALE_TARGET。", "move",
                {"path": PATH, "destination": {**PATH, "description": "工作区内尚不存在的目标文件路径。"}}),
     Definition("workspace_delete", "永久删除工作区单个文件或空目录。询问执行须逐次确认，自由执行按会话授权。不会递归删除。", "delete", {"path": PATH}),
     Definition("net_provider_search", "经用户同意用已配置供应商实际联网检索公开信息。需开启本轮联网。返回文本和网页引用，接口未配置时返回 CONFIG_REQUIRED。", "search",
-               {"query": {"type": "string", "description": "不包含本地私有内容的公开搜索问题，最多 500 字符。"}}),
+               {"query": {"type": "string", "description": "不包含本地私有内容的公开搜索问题，最多 64000 字符。"}}),
 )
 
 WRITES = {"write", "move", "delete", "mkdir"}
@@ -144,16 +154,14 @@ def page_selection(value, total):
     if value=="all":
         return None
     pages={}
-    if len(value)>400 or not re.fullmatch(r"\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*",value):
+    if len(value)>100_000 or not re.fullmatch(r"\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*",value):
         raise Failure("INVALID_ARGUMENT","页码使用 2,4-7 或 all。")
     for item in value.split(","):
         ends=[int(i) for i in item.split("-")]
         a,b=ends[0],ends[-1]
-        if not 1<=a<=b<=total or b-a>=160:
-            raise Failure("INVALID_ARGUMENT","页面超出范围或选页过多。")
+        if not 1<=a<=b<=total:
+            raise Failure("INVALID_ARGUMENT","页码超过实际页数，或起止顺序有误。")
         pages.update(dict.fromkeys(range(a,b+1)))
-        if len(pages)>160:
-            raise Failure("INVALID_ARGUMENT","一次至多选 160 页。")
     return list(pages)
 
 DELEGATES = (
@@ -170,7 +178,8 @@ def status_material(context):
     service = context.service
     return {
         "activity": [item for item in service.scene_events(context.conversation) if item["kind"]!="browser"],
-        "current_page_at_send": (context.web or {}).get("page"),
+        "current_page_at_send": {k:v for k,v in ((context.web or {}).get("page") or {}).items()
+                                 if k not in ("origin","url")} or None,
         "video_position": service.video_contexts.get(context.run_id),
     }
 
@@ -197,7 +206,7 @@ async def status_output(run):
                               "requests":usage.requests,"tokens":usage.total_tokens}),ensure_ascii=False)
 
 
-def delegate_tools(remote, selected=None, *, provider=None, model=None):
+def delegate_tools(remote, selected=None, *, provider=None, model=None, turns=2000):
     result=[]
     for name,role,guide,allowed in DELEGATES:
         if selected is not None and name not in selected:
@@ -209,10 +218,10 @@ def delegate_tools(remote, selected=None, *, provider=None, model=None):
                     + json.dumps(status_material(wrapper.context),ensure_ascii=False))
         delegate=Agent(name=role,instructions=summarize_status if status else guide,model=remote,
                        hooks=StatusTiming() if status else None,
-                       model_settings=ModelSettings(max_tokens=500 if status else 1500,parallel_tool_calls=False,
+                       model_settings=ModelSettings(max_tokens=500 if status else None,parallel_tool_calls=False,
                            tool_choice="none" if status else None,extra_body=thinking if status else None),
                        tools=build_tools(allowed=allowed,role=role))
-        tool=delegate.as_tool(tool_name=name,tool_description=guide,max_turns=1 if status else 4,
+        tool=delegate.as_tool(tool_name=name,tool_description=guide,max_turns=1 if status else (turns or 2**31-1),
                              run_config=RunConfig(tracing_disabled=True),
                              custom_output_extractor=status_output if status else None)
         if status:
@@ -273,9 +282,20 @@ def build_tools(allowed=None, *, role=None):
             if allowed is not None and definition.name not in allowed:
                 return rejected('PERMISSION_DENIED','这是子角色工具范围的限制，不是场景开关关闭。请由主智能体或相应的场景子智能体处理。')
             try:
-                if len(raw) > 100_000:
+                if len(raw) > 4_000_000:
                     raise ValueError()
                 args = json.loads(raw)
+                if isinstance(args,dict) and definition.operation in ("read","list"):
+                    args.setdefault("cursor",0)
+                if isinstance(args,dict) and definition.operation in ("scene_wait","browser_act_view"):
+                    args.setdefault("say","")
+                if isinstance(args,dict) and definition.operation in ("browser","browser_act_view"):
+                    args={"target":"","value":"",**args}
+                    if args.get("action")=="scroll" and type(args["value"]) is int:
+                        args["value"]=str(args["value"])
+                    if definition.operation=="browser_act_view":
+                        args.setdefault("settle_ms",0)
+                        args.setdefault("wait_for_user",0)
                 if not isinstance(args, dict) or args.keys() != definition.fields.keys():
                     return rejected("INVALID_ARGUMENT","参数字段须与工具定义一致："+", ".join(definition.fields))
                 expected_types = {"string": str, "boolean": bool, "integer": int, "array": list}
@@ -291,6 +311,16 @@ def build_tools(allowed=None, *, role=None):
                     role=="网页伴览" and definition.operation=="browser" and args["action"]!="observe"):
                 return rejected("PERMISSION_DENIED","场景子智能体只允许读取相应来源。")
             response = await executor.invoke(context, definition, args)
+            # Keep the host's full grant and page identity local. The tool result
+            # needs the vision id and visible evidence, not a network location.
+            if definition.operation in ("browser_view","browser_act_view","scene_capture","browser","browser_task"):
+                payload=response.get("data")
+                for row in [payload,*payload.get("steps",[])] if isinstance(payload,dict) else []:
+                    if isinstance(row,dict):
+                        row.pop("origin",None)
+                        row.pop("url",None)
+                        if isinstance(row.get("page"),dict):
+                            row["page"]={k:v for k,v in row["page"].items() if k not in ("origin","url")}
             return json.dumps(response, ensure_ascii=False)
 
         return FunctionTool(
@@ -313,19 +343,22 @@ class ToolExecution:
     def __init__(self, service):
         self.service = service
         self.pending = {}
-        self.browser_image_calls = {}
         self.browser_analyses = {}
         self.browser_tasks = BrowserTasks(self)
         self.lock = asyncio.Lock()
 
     async def authorize(self, context, trace, title, details, *, changes=False):
         # This decision never substitutes for a tool's live scope/role checks.
+        if changes and context.followups and context.followups.pending.is_set():
+            raise Failure("FOLLOWUP_PENDING","用户发来了新消息。先回应并核对进度，不执行原决定。")
         if changes and context.mode not in ("execute", "free"):
             raise Failure("PERMISSION_DENIED", "本轮禁止执行。请在输入栏选择询问执行或自由执行。", stage="permission")
         if context.mode != "free":
             await self.emit_approval(context, trace, title, details)
         if context.epoch != self.service.epoch or not self.service.tool_run_active(context.run_id):
             raise Failure("STALE_TARGET", "授权或任务已经结束。")
+        if changes and context.followups and context.followups.pending.is_set():
+            raise Failure("FOLLOWUP_PENDING","确认期间收到用户补充，动作尚未发送。请先核对最新消息。")
 
     def emit_approval(self, context, trace, title, details):
         approval = Approval(context.run_id, self.service.epoch, asyncio.get_running_loop().create_future())
@@ -377,7 +410,7 @@ class ToolExecution:
 
     async def prepared(self, pending):
         try:
-            reply=await asyncio.wait_for(pending,110)
+            reply=await asyncio.wait_for(pending,300)
         except TimeoutError:
             raise Failure("MEDIA_TIMEOUT","本机准备素材超时。请尝试缩短选区或读取当前帧。",retryable=True,stage="prepare") from None
         if not reply.get("data"):
@@ -386,7 +419,8 @@ class ToolExecution:
                             "PERMISSION_DENIED","STALE_TARGET","VISUAL_TARGET_STALE","PAGE_LOADING","BROWSER_PAUSED","CANCELLED","MEDIA_UNAVAILABLE"):
                 code="MEDIA_UNAVAILABLE"
             raise Failure(code,reply.get("error") or "素材准备失败。检查挂载和请求范围。",
-                          retryable=code in ("MEDIA_BUSY","MEDIA_UNAVAILABLE"),stage="prepare")
+                          retryable=code in ("MEDIA_BUSY","MEDIA_UNAVAILABLE"),
+                          stage="browser."+reply["change"] if reply.get("change") in ("document","interaction","human_input","viewport") else "prepare")
         return reply["data"]
 
     async def invoke(self, context, definition, args):
@@ -396,9 +430,20 @@ class ToolExecution:
         try:
             if context.epoch != self.service.epoch or not self.service.tool_run_active(context.run_id):
                 raise Failure("PERMISSION_DENIED", "任务已停止。")
+            if context.followups and context.followups.pending.is_set() and not (
+                    definition.operation=="browser_view" or
+                    definition.operation=="browser" and args.get("action")=="observe"):
+                raise Failure("FOLLOWUP_PENDING","用户发来了补充。此动作尚未执行，先读新消息。")
             if context.browser_evidence and context.browser_evidence.reply_only and not (
                  definition.operation=="browser" and args.get("action")=="observe"):
                 raise Failure("PERMISSION_DENIED","本轮只核对网页状态，已停止后续动作。")
+            if context.browser_evidence and context.browser_evidence.needs_observation:
+                mutation=(definition.operation=="browser_act_view" or
+                          definition.operation=="browser" and args.get("action") not in ("observe","chrome_list") or
+                          definition.operation=="browser_task" and any(not isinstance(s,dict) or
+                              s.get("action") not in ("observe","tabs","wait_input","wait_text") for s in args.get("steps",[])))
+                if mutation:
+                    raise Failure("OBSERVATION_REQUIRED","之前的输入已经发出。先用 browser_view 或单独 observe 核对，再继续未完成的部分。",retryable=True)
             if definition.operation == 'net_lookup':
                 data=await self.service.net_lookup(args['service'],args['value'],trace,context)
             elif definition.operation in ('memory_search','memory_fragment','state_query'):
@@ -447,7 +492,9 @@ class ToolExecution:
                     code,decision=data["reason"],"interrupted"
                     record=result(error=Failure(code,data["detail"],stage="browser.execution"),trace_id=trace)
                     record["data"]=data
-                    record["error"].update(step=data["failed_step"],recovery=data["recovery"])
+                    record["error"].update(step=data["failed_step"],recovery=data["recovery"],
+                                           field=data.get("field"),rule=data.get("rule"),
+                                           retryable=data["reason"] in ("INVALID_ARGUMENT","STALE_TARGET","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","PAGE_LOADING","TARGET_NOT_FOUND","TARGET_OBSCURED"))
                     return record
             elif definition.operation == "video_position":
                 video = self.service.video_contexts.get(context.run_id)
@@ -460,6 +507,8 @@ class ToolExecution:
                 data = await self.scene_wait(context,args,trace)
             elif definition.operation == "image_mask":
                 data = await self.image_mask(context,args,trace)
+            elif definition.operation == "browser_act_view":
+                data = await self.browser_act_view(context,args,trace)
             elif definition.operation == "browser_view":
                 data = await self.browser_view(context,trace)
             elif definition.operation == "browser_analyze_image":
@@ -487,9 +536,11 @@ class ToolExecution:
             record=result(error=error,trace_id=trace)
             if isinstance(error,BrowserVisionFailure):
                 record["data"]=error.partial
-            if isinstance(error,BrowserArgumentError):
+            if isinstance(error,BrowserVisionFailure) and error.partial.get("sent"):
+                record["error"].update(retryable=False,recovery="输入已发，后续取图失败。只重新观察，禁止重发动作。")
+            elif isinstance(error,BrowserArgumentError):
                 record["error"].update(step=error.step,field=error.field,rule=error.rule,recovery=str(error))
-            elif error.code in ("VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","EMPTY_RESPONSE","PAGE_LOADING","BOARD_CHANGED") or (
+            elif error.code in ("VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","EMPTY_RESPONSE","PAGE_LOADING","BOARD_CHANGED","BROWSER_DATA_LIMIT","TARGET_NOT_FOUND","TARGET_FORMAT","TARGET_AMBIGUOUS","TARGET_OBSCURED") or (
                     definition.operation=="browser" and error.code=="INVALID_ARGUMENT"):
                 record["error"].update(retryable=True,recovery=hint(error.code))
             elif error.code=="USER_TURN_REQUIRED":
@@ -518,8 +569,8 @@ class ToolExecution:
             raise Failure("PERMISSION_DENIED", "AI 伴读授权已关闭。")
         model, provider = self.service.resolve_purpose(kind)
         question = args["question"].strip()
-        if not question or len(question) > 3400:
-            raise Failure("INVALID_ARGUMENT", "问题须为 1–3400 字符。")
+        if not question or len(question) > 64000:
+            raise Failure("INVALID_ARGUMENT", "问题须为 1–64000 字符。")
         start, end = args.get("start_ms", -1), args.get("end_ms", -1)
         whole = start == end == -1
         if video and not whole and not 0 <= start < end <= snapshot["duration_ms"]:
@@ -592,10 +643,20 @@ class ToolExecution:
             self.service.media_requests.pop(trace,None)
             self.service.emit("media.release",trace=trace)
 
+    @staticmethod
+    def speak(context,args):
+        text=(args.get("say") or "").strip()
+        if (not text or not context.publish_text or context.role!="主智能体" or
+                context.followups and context.followups.pending.is_set()):
+            return
+        from .browser_evidence import ACTION_CLAIM,COMPLETION,TOOL_CLAIM,SCREEN_CLAIM
+        if not any(rule.search(text) for rule in (ACTION_CLAIM,COMPLETION,TOOL_CLAIM,SCREEN_CLAIM)):
+            context.publish_text(text)
+
     async def scene_wait(self,context,args,trace):
         kind,seconds,value=args["kind"],args["seconds"],args["value"]
-        if not 1<=seconds<=45 or value<0 or (kind!="video_position" and value):
-            raise Failure("INVALID_ARGUMENT","等待时长须为 1 至 45 秒，视频位置用非负毫秒。")
+        if not 1<=seconds<=86400 or value<0 or (kind!="video_position" and value):
+            raise Failure("INVALID_ARGUMENT","等待时长须为 1 至 86400 秒，视频位置用非负毫秒。")
         job=self.service.scene_waits.reserve(context.run_id, seconds)
         try:
             if kind=="browser_input":
@@ -604,9 +665,13 @@ class ToolExecution:
                 def activity(active):
                     self.service.emit("scene.wait_activity",conversation_id=context.conversation,
                                       run_id=context.run_id,kind="browser",active=active)
+                self.speak(context,args)
                 activity(True)
                 try:
-                    return await self.browser_rpc(context,trace,{"wait_seconds":seconds})
+                    result=await self.browser_rpc(context,trace,{"wait_seconds":seconds})
+                    if result.get("status")=="timeout":
+                        result["guidance"]="未收到真人输入。页面可能已自动变化，先核对当前画面，勿重复已发输入。"
+                    return result
                 finally:
                     activity(False)
             source="reader" if kind=="reader_page" else "video"
@@ -627,15 +692,66 @@ class ToolExecution:
         finally:
             self.service.scene_waits.release(context.run_id,job)
 
-    async def browser_view(self, context, trace):
+    async def browser_act_view(self, context, args, trace):
+        if context.role!="主智能体" or not (context.web or {}).get("chrome"):
+            raise Failure("PERMISSION_DENIED","请开启 Browser Use，由主智能体操作并看图。")
+        if not context.browser_vision:
+            raise Failure("CAPABILITY_UNVERIFIED","当前对话模型没有声明图片理解，未派发输入。可以读结构，或在供应商的模型原生能力中声明图片理解。",stage="analysis")
+        if not 0<=args["settle_ms"]<=60000:
+            raise BrowserArgumentError(1,"settle_ms","settle")
+        wait=args.get("wait_for_user",0)
+        if type(wait) is not int or not 0<=wait<=86400:
+            raise Failure("INVALID_ARGUMENT","wait_for_user 需为 0 至 86400 的整数秒，0 不等用户。尚未派发输入。",retryable=True)
+        action={k:args[k] for k in ("action","target","value")}
+        before=context.browser_evidence.latest if context.browser_evidence else None
+        receipt=await self.browser(context,action,trace)
+        # Persist the input fact before any cancellable wait or second approval.
+        if context.browser_evidence:
+            context.browser_evidence.record("browser",action,"OK",receipt)
+        sent={**receipt,"sent":True,"verified":False,"action":action["action"]}
+        try:
+            self.speak(context,args)
+            if wait:
+                waiting=await self.scene_wait(context,{"kind":"browser_input","seconds":wait,"value":0},identifier())
+                sent["wait_status"]=waiting["status"]
+            if args["settle_ms"]:
+                if context.followups:
+                    try:
+                        await asyncio.wait_for(context.followups.pending.wait(),args["settle_ms"]/1000)
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(args["settle_ms"]/1000)
+            image=await self.browser_view(context,identifier(),expected=before)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failure=error if isinstance(error,Failure) else Failure("MEDIA_UNAVAILABLE","后续取图失败。")
+            raise BrowserVisionFailure(failure,{**sent,**getattr(error,"partial",{}),"observation_failed":True}) from error
+        return {**sent,**image,"guidance":image.get("guidance") or
+                "输入已发。根据随附新图核对变化，下一次视觉操作只用新 vision.id。"}
+
+    async def browser_view(self, context, trace, *, expected=None):
         if context.role != "主智能体":
             raise Failure("PERMISSION_DENIED", "只有挂载的主智能体可以直接看网页画面。")
         if not context.web or not (context.web.get("read") or context.web.get("chrome")):
             raise Failure("CONTEXT_REQUIRED", "请挂载并授权共享当前网页。")
         if not context.browser_vision:
-            raise Failure("CAPABILITY_UNVERIFIED", "当前挂载模型没有有效的网页直接读图验证。", stage="analysis")
-        return await self.scene_capture(context, {"source":"browser", "format":"png", "start":-1,
-                                                 "end":-1, "question":""}, trace, direct=context.browser_vision)
+            raise Failure("CAPABILITY_UNVERIFIED", "当前对话模型未声明图片理解。请用网页结构或说明可在供应商的模型原生能力中声明图片理解。", stage="analysis")
+        # Only the read is retried. A burst during capture or PNG preparation
+        # must not send the preceding input a second time.
+        while True:
+            try:
+                return await self.scene_capture(context, {"source":"browser", "format":"png", "start":-1,
+                                                   "end":-1, "question":""}, trace, direct=context.browser_vision)
+            except Failure as exc:
+                if exc.stage not in ("browser.human_input","browser.viewport"):
+                    raise
+                old=expected or (context.browser_evidence and context.browser_evidence.latest) or context.web.get("page") or {}
+                keys=("tab_id","sequence","document_id")
+                if any(old.get(k) is None for k in keys):
+                    raise
+                await self.browser_checkpoint(context,expected={k:old[k] for k in keys})
 
     async def browser_analyze_image(self, context, args, trace):
         if context.role != "主智能体":
@@ -643,8 +759,8 @@ class ToolExecution:
         if not context.conversation or not context.web or not (context.web.get("read") or context.web.get("chrome")):
             raise Failure("CONTEXT_REQUIRED", "请挂载并授权共享当前网页。")
         image_id, question = args["image_id"], args["question"].strip()
-        if (image_id!="latest" and not re.fullmatch(r"[0-9a-f]{32}\.png",image_id)) or not 1<=len(question)<=3200:
-            raise Failure("INVALID_ARGUMENT", "请提供本会话的网页 PNG 编号或 latest，以及 1–3200 字符的问题。")
+        if (image_id!="latest" and not re.fullmatch(r"[0-9a-f]{32}\.png",image_id)) or not 1<=len(question)<=64000:
+            raise Failure("INVALID_ARGUMENT", "请提供本会话的网页 PNG 编号或 latest，以及 1–64000 字符的问题。")
         image_id=self.saved_browser_image(context,image_id)
         if not image_id:
             raise Failure("MEDIA_UNAVAILABLE", "找不到本会话的已保存网页 PNG。", stage="prepare")
@@ -702,8 +818,8 @@ class ToolExecution:
         source,fmt,start,end=(args[k] for k in ("source","format","start","end"))
         whole=start==end==-1
         question=args["question"].strip()
-        if len(question)>3200:
-            raise Failure("INVALID_ARGUMENT","问题须在 3200 字符以内。")
+        if len(question)>64000:
+            raise Failure("INVALID_ARGUMENT","问题须在 64000 字符以内。")
         snapshots=None
         if source=="browser":
             snapshot=context.web
@@ -722,8 +838,8 @@ class ToolExecution:
             if not snapshot:
                 raise Failure("CONTEXT_REQUIRED","当前会话没有可用的挂载资料。")
             if source=="reader":
-                if (fmt!="pdf" and not (fmt=="png" and args.get("selected"))) or not (whole or 1<=start<=end<=snapshot.get("pages",snapshot["page"]) and end-start<160):
-                    raise Failure("INVALID_ARGUMENT","请指定有效的 PDF 页区间，单次最多 160 页。")
+                if (fmt!="pdf" and not (fmt=="png" and args.get("selected"))) or not (whole or 1<=start<=end<=snapshot.get("pages",snapshot["page"])):
+                    raise Failure("INVALID_ARGUMENT","请指定当前文档中有效的 PDF 页区间。")
                 selection=args.get("selected")
                 label=(fmt.upper()+" · 页码 "+",".join(map(str,selection))) if selection else "PDF · 整份" if whole else f"PDF · 第 {start}–{end} 页"
                 if args.get("marks"): label+="（含当前批注）"
@@ -771,10 +887,10 @@ class ToolExecution:
             page=artifact.get("page")
             if page:
                 await self.browser_checkpoint(context,expected=page)
-                label+=" · "+(page.get("title") or page.get("origin") or "当前页")+" · "+page["captured_at"]
+                label+=" · "+(page.get("title") or "当前页")+" · "+page["captured_at"]
             self.mark_evidence(context,artifact,label)
             if not (target or direct) and not artifact.get("evidence"):
-                raise Failure("MEDIA_UNAVAILABLE","未能保留本地素材副本，请检查存储空间或会话预览上限。",stage="prepare")
+                raise Failure("MEDIA_UNAVAILABLE","未能保留本地素材副本，请检查存储空间及素材大小。",stage="prepare")
             output={"range":label,"preview":bool(artifact.get("evidence"))}
             if page:
                 output["page"]=page
@@ -788,17 +904,14 @@ class ToolExecution:
             if direct:
                 digest=artifact.get("digest")
                 key=(page["tab_id"],page["sequence"],digest)
-                if digest and key in direct.sent:
-                    return {**output,"vision_route":"mounted","reused":True,"image_requests":0,
-                            "text":"此画面已发送给挂载模型。请先依据已有画面或等待网页变化。"}
-                if len(direct.sent)>=4:
-                    raise BrowserVisionFailure(Failure("RESOURCE_LIMIT","本轮挂载模型读图已达到四次。"),
-                                               {**output,"vision_route":"unavailable"})
+                if digest and key==direct.last_sent:
+                    output.update(unchanged=True,guidance="画面与上次相同，不代表上次操作失败。核对状态，勿重复发送输入。")
                 started=monotonic()
                 try:
                     url,size=await asyncio.to_thread(vision_sample,artifact["path"])
                 except (OSError,Failure) as error:
-                    raise BrowserVisionFailure(Failure("MEDIA_UNAVAILABLE","无法准备网页 PNG。"),
+                    cause=error if isinstance(error,Failure) else Failure("MEDIA_UNAVAILABLE","无法准备网页 PNG。")
+                    raise BrowserVisionFailure(cause,
                                                {**output,"vision_route":"unavailable"}) from error
                 visual=artifact.get("vision")
                 sample=({"id":visual["id"],"width":size[0],"height":size[1]} if visual else None)
@@ -808,13 +921,17 @@ class ToolExecution:
                 if sample:
                     output["vision"]=sample
                     output.update(original_width=visual["width"],original_height=visual["height"])
+                if page.get("control_changes"):
+                    output["control_changes"]=page["control_changes"]
+                    output["page"]={k:v for k,v in page.items() if k!="control_changes"}
+                output.setdefault("guidance","随附的是本机新图。先核对结果。目标已满足就直接回答，需要下一次输入用 browser_act_view 和这张图的 vision.id。")
                 direct.pending=Frame(url,page,sample,size,output,key)
                 return output
             if target:
                 model,provider=target
                 request=question+"\n范围："+label
                 media={"kind":kind,"model":model["id"],"endpoint":provider["base_url"],
-                       "path":artifact["path"],"question":request[:3500]}
+                       "path":artifact["path"],"question":request}
                 output.update(await self.service.extensions_media(media))
                 check()
                 if page:
@@ -829,18 +946,13 @@ class ToolExecution:
         cache=self.browser_analyses.setdefault(context.run_id,{})
         if digest and key in cache:
             return {**cache[key],"analysis_ms":0,"reused":True}
-        calls=self.browser_image_calls.get(context.run_id,0)
-        if calls>=4:
-            raise Failure("RESOURCE_LIMIT","本轮网页图片分析已达上限。当前截图已保存。",stage="analysis")
-        if digest and sum(previous[:2]==key[:2] for previous in cache)>=2:
-            raise Failure("IMAGE_UNCHANGED","同一画面已分析两次，请沿用已有结果或等待页面变化。",stage="analysis")
-        self.browser_image_calls[context.run_id]=calls+1
         started=monotonic()
         try:
-            async with asyncio.timeout(35):
-                result=await self.service.extensions_media(media)
-        except TimeoutError:
-            raise Failure("VISION_TIMEOUT","网页截图已保存，图片模型在 35 秒内未返回。",stage="analysis") from None
+            result=await self.service.extensions_media(media)
+        except (Failure, TimeoutError) as error:
+            if isinstance(error,Failure) and error.code!="TIMEOUT":
+                raise
+            raise Failure("VISION_TIMEOUT","截图已保存，图片模型长时间没有新响应。",stage="analysis") from None
         if digest:
             cache[key]=result
         return {**result,"analysis_ms":round((monotonic()-started)*1000)}
@@ -855,6 +967,7 @@ class ToolExecution:
                        "write": "保存文件", "mkdir": "创建目录", "move": "移动文件", "delete": "永久删除"}
         details = {"location": str(root), "paths": [str(p.relative_to(root)) for p in snapshot["paths"]]}
         if operation in ("read", "list"):
+            details["cursor"]=args.get("cursor",0)
             details["external"] = context.provider["base_url"]
         if operation == "write":
             details["chars"] = len(args["text"])
@@ -927,7 +1040,7 @@ class ToolExecution:
             rows = self.service.diary_query({'day':str(day)})['entries']
         else:
             rows = self.service.calendar_query({'from':str(day),'to':str(day+timedelta(days=1)),'zone':args['zone']})
-        return {'entries':rows[:20],'truncated':len(rows)>20}
+        return {'entries':rows}
 
     async def browser(self, context, args, trace):
         grant = context.web
@@ -936,8 +1049,13 @@ class ToolExecution:
             raise Failure("CONTEXT_REQUIRED", "请打开网页、挂载当前会话并开启网页读取或 Browser Use。")
         if not (grant.get("chrome") if args["action"].startswith("chrome_") else (grant["read"] or grant.get("chrome")) if reading else grant.get("chrome") or grant["write"]):
             raise Failure("PERMISSION_DENIED", "请开启对应的网页权限。")
-        if len(args["target"]) > 120 or len(args["value"]) > 500:
-            raise Failure("INVALID_ARGUMENT", "网页操作内容超出范围。")
+        if len(args["target"])>4096 or len(args["value"])>100_000:
+            raise Failure("INVALID_ARGUMENT","target 最多 4096 字符，value 最多 100000 字符。")
+        if args["action"] in ("visual_click","canvas_click"):
+            if not args["target"] or not re.fullmatch(r"\s*\d{1,5}\s*[,，]\s*\d{1,5}\s*",args["value"]):
+                raise BrowserArgumentError(1,"target" if not args["target"] else "value","point")
+        if args["action"] in ("click","input","select","click_at") and not args["target"].strip():
+            raise Failure("TARGET_FORMAT",hint("TARGET_FORMAT"),retryable=True)
         if args["action"]=="scroll":
             if args["target"].strip():
                 raise BrowserArgumentError(1,"target","scroll")
@@ -957,9 +1075,16 @@ class ToolExecution:
                 "query": "动作 " + args["action"] + "\n目标 " + args["target"] + "\n内容 " + args["value"]
             }, changes=True)
         data=await self.browser_rpc(context,trace,{"args":args})
-        if args["action"]=="observe" and data.get("surfaces"):
-            data["guidance"]=("可见画布或嵌入区域。需核对画面用 browser_view。" if context.browser_vision else
-                              "画面不能从结构推断。主模型直读未验证，请说明缺少的信息。不要靠反复滚动或按键猜测。")
+        if args["action"] in ("observe","open_observe"):
+            notes=["click 使用上面完整的 target 或唯一全名。"]
+            if data.get("controls_limited"):
+                notes.append("控件未列完，target 传 next_controls 并保留 value，或用 value 按名称筛选。")
+            if data.get("surfaces") or data.get("controls_total",0)>32:
+                notes.append("需要判断画面或空间位置可直接 browser_view，再用 browser_act_view 操作并核对。" if context.browser_vision else
+                             "画面不能从结构推断。主模型未声明图片理解，结构不足时请说明。")
+            data["guidance"]="".join(notes)
+        elif args["action"] in ("visual_click","canvas_click","click","click_at","input","select"):
+            data.update(sent=True,guidance="输入已发，先核实结果。视觉操作需使用新的 vision.id。")
         return data
 
     async def browser_checkpoint(self, context, expected=None, accept_image=None, *, sample=None, check_observation=False):
@@ -973,13 +1098,34 @@ class ToolExecution:
         self.service.browser_requests[trace] = future
         try:
             self.service.emit("browser.action", trace=trace, run_id=context.run_id, grant=context.web, **payload)
-            response = await asyncio.wait_for(future, 120)
+            wait_seconds=payload.get("wait_seconds",0) or payload.get("driver",{}).get("milliseconds",0)/1000
+            # These are read-only waits. A follow-up may wake them, but it
+            # must never cancel or retry an action already sent to Chromium.
+            inbox=context.followups
+            wakeable=payload.get("watch_input") or payload.get("wait_seconds") or payload.get("driver",{}).get("command")=="wait_text"
+            timeout=None if payload.get("watch_input") else wait_seconds+300
+            if inbox and wakeable:
+                wake=asyncio.create_task(inbox.pending.wait())
+                try:
+                    done,_=await asyncio.wait((future,wake),timeout=timeout,return_when=asyncio.FIRST_COMPLETED)
+                    if future not in done:
+                        if wake in done:
+                            return {"status":"message","event":"message","detail":"用户发来了新消息，先回应并核对当前进度。"}
+                        raise TimeoutError()
+                    response=future.result()
+                finally:
+                    wake.cancel()
+                    await asyncio.gather(wake,return_exceptions=True)
+            else:
+                response = await asyncio.wait_for(future,timeout)
             if not response.get("data"):
                 code=response.get("code")
-                if code not in ("PAGE_LOADING","BROWSER_NOT_VISIBLE","BROWSER_TARGET_BUSY","BROWSER_ENGINE_UNAVAILABLE","BROWSER_DRIVER_ERROR","MEDIA_UNAVAILABLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","RESULT_UNKNOWN","NAVIGATION_UNCONFIRMED","RESOURCE_LIMIT","CANCELLED"):
+                if code not in ("BROWSER_DATA_LIMIT","TARGET_AMBIGUOUS","TARGET_NOT_FOUND","TARGET_OBSCURED","TARGET_FORMAT","PAGE_LOADING","BROWSER_NOT_VISIBLE","BROWSER_TARGET_BUSY","BROWSER_ENGINE_UNAVAILABLE","BROWSER_DRIVER_ERROR","MEDIA_UNAVAILABLE","PERMISSION_DENIED","INVALID_ARGUMENT","VISUAL_TARGET_MISS","VISUAL_TARGET_STALE","BROWSER_PAUSED","PAGE_LOAD_FAILED","RESULT_UNKNOWN","NAVIGATION_UNCONFIRMED","RESOURCE_LIMIT","CANCELLED"):
                     code="STALE_TARGET"
+                change=response.get("change")
+                stage="browser."+change if change in ("interaction","document","human_input","viewport","frame") else "browser"
                 raise Failure(code,response.get("reason") or "网页、权限或目标发生变化。",
-                              retryable=code in ("PAGE_LOADING","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","BOARD_CHANGED"),stage="browser")
+                              retryable=code in ("PAGE_LOADING","VISUAL_TARGET_STALE","VISUAL_TARGET_MISS","BOARD_CHANGED"),stage=stage)
             return response["data"]
         except TimeoutError:
             raise Failure("RESULT_UNKNOWN", "网页操作未及时返回，请先核对页面。") from None
@@ -989,8 +1135,8 @@ class ToolExecution:
 
     async def search(self, context, args, trace):
         query = args.get("query", "").strip()
-        if not query or len(query) > 500:
-            raise Failure("INVALID_ARGUMENT", "搜索问题须为 1–500 个字符。")
+        if not query or len(query) > 64000:
+            raise Failure("INVALID_ARGUMENT", "搜索问题须为 1–64000 个字符。")
         if not context.online:
             raise Failure("NETWORK_DISABLED", "本轮联网已关闭。请在聊天输入处打开联网。")
         model, provider = self.service.resolve_purpose("search")
@@ -1000,7 +1146,7 @@ class ToolExecution:
         if self.service.resolve_purpose("search") != (model, provider):
             raise Failure("STALE_TARGET", "搜索模型或供应商已更换，请重新发起。")
         try:
-            async with client_for(provider) as client:
+            async with client_for(provider,self.service.advanced()["model_idle_seconds"] or None) as client:
                 return await provider_search(client, provider, model_code(provider["base_url"], model["remote_id"]), query)
         except Failure:
             raise
@@ -1018,7 +1164,7 @@ async def provider_search(client, provider, model, query):
         search_tool = {"type": "openrouter:web_search", "parameters": {"max_results": 5}} if openrouter else {"type": "web_search"}
         response = await client.responses.create(
             model=model, input=query, tools=[search_tool], tool_choice="required",
-            max_output_tokens=2500 if bailian_qwen4 else 1500, store=False,
+            store=False,
             **({"include":["web_search_call.action.sources"]} if not openrouter else {}),
         )
         if not any(item.type == "web_search_call" and item.status == "completed" for item in response.output):
@@ -1039,7 +1185,7 @@ async def provider_search(client, provider, model, query):
                                 sources.append(source)
         if not response.output_text.strip() or not sources:
             raise Failure("SEARCH_INCOMPLETE","搜索未返回可核对的正文或网页来源。")
-        return {"answer": response.output_text[:6000], "sources": sources[:12]}
+        return {"answer": response.output_text, "sources": sources}
 
     if openrouter:
         options = {"plugins": [{"id": "web", "max_results": 5}]}
@@ -1047,7 +1193,7 @@ async def provider_search(client, provider, model, query):
         options = {"enable_search": True, "include_tool_usage": True,
                    "search_options": {"search_strategy": "max", "forced_search": True}}
     response = await client.chat.completions.create(
-        model=model, messages=[{"role": "user", "content": query}], max_tokens=1500, extra_body=options,
+        model=model, messages=[{"role": "user", "content": query}], extra_body=options,
     )
     message = response.choices[0].message if response.choices else None
     answer = message.content if message else None
@@ -1060,7 +1206,7 @@ async def provider_search(client, provider, model, query):
                    if isinstance(item.get("url"), str) and item["url"].startswith(("https://", "http://"))]
         if not sources:
             raise Failure("SEARCH_INCOMPLETE", "未收到网关提供的引用，无法核对检索结果。")
-        return {"answer": answer[:6000], "sources": sources[:12]}
+        return {"answer": answer, "sources": sources}
     usage = response.usage.model_dump() if response.usage else {}
     count = ((usage.get("x_tools") or {}).get("search") or {}).get("count", 0)
     if not isinstance(count, int) or count < 1:

@@ -46,7 +46,7 @@ export function MediaTask({state,close,insert,configure}) {
       {available.map(m=><option key={m.id} value={m.id}>{m.display_name || m.remote_id} · {state.providers.find(p=>p.id===m.provider_id)?.name}</option>)}
     </select></label>
     {active ? <><small className="muted">{provider.base_url}</small>
-    {kind!=='transcribe' && <label>{kind==='speech'?'要朗读的内容':'希望模型回答什么？'}<textarea maxLength={3500} value={question} rows={4} onChange={e=>ask(e.target.value)}/></label>}
+    {kind!=='transcribe' && <label>{kind==='speech'?'要朗读的内容':'希望模型回答什么？'}<textarea maxLength={100000} value={question} rows={4} onChange={e=>ask(e.target.value)}/></label>}
     <button className="button button--primary" disabled={busy || !provider.has_key || (kind!=='transcribe' && !question.trim())} onClick={run}>{busy?'正在处理…':kind==='speech'?'选择 MP3 保存位置':'选择本地文件（最多 16 MiB）'}</button>
     {!provider.has_key && <p>需要先录入该服务的凭据。</p>}</> : <p className="muted">请在模型设置中选择支持这项能力的模型，并核对接口类型。</p>}
     <button className="button" onClick={()=>configure(kind)} disabled={busy}>打开模型用途设置</button><ErrorNotice message={error}/>

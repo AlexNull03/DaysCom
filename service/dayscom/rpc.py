@@ -9,15 +9,18 @@ from .application import Application
 from .credential_dialog import get_secret
 from .errors import Failure, result
 
-MAX_FRAME = 1024 * 1024
+MAX_FRAME = 32 * 1024 * 1024
 
 
 def send(payload):
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(raw.encode("utf-8")) > MAX_FRAME:
-        if "request_id" in payload:
-            send({"request_id": payload["request_id"],
-                  "result": result(error=Failure("OUTPUT_LIMIT", "结果过大，请缩小查询范围。"))})
+        # A response can contain both full text and its timeline. Keep each
+        # transport line bounded without swallowing the terminal chat event.
+        length=MAX_FRAME//8
+        for start in range(0,len(raw),length):
+            print(json.dumps({"fragment":raw[start:start+length],"last":start+length>=len(raw)},
+                             ensure_ascii=False,separators=(",",":")),flush=True)
         return
     print(raw, flush=True)
 

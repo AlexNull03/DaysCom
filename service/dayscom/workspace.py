@@ -3,13 +3,14 @@ import os
 import re
 import stat
 import tempfile
-from itertools import islice
 from pathlib import Path
 
 from .errors import Failure
 
-MAX_READ_BYTES = 4 * 1024 * 1024
-MAX_TEXT = 20_000
+MAX_READ_BYTES = 32 * 1024 * 1024
+MAX_TEXT = 4_000_000
+READ_CHARS = 64000
+LIST_ITEMS = 256
 TEXT = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".css", ".py", ".js", ".ts", ".sh", ".ps1", ".bat", ".cmd"}
 RICH = {".docx", ".pptx", ".pdf"}
 PRIVATE = {".git", "key", "keys", "dev_prompts", "src.kimi", "user-data", "profiles-v1", "node_modules",
@@ -105,13 +106,13 @@ def _read_rich(path, suffix):
         slides = Presentation(path).slides
         return "\n\n".join(
             f"第 {index} 页\n" + "\n".join(shape.text for shape in slide.shapes if shape.has_text_frame)
-            for index, slide in enumerate(islice(slides, 40), 1)
+            for index, slide in enumerate(slides, 1)
         )
     from pypdf import PdfReader
     pdf = PdfReader(path)
     if pdf.is_encrypted:
         raise Failure("FILE_ENCRYPTED", "暂无法阅读加密 PDF。")
-    return "\n\n".join(f"第 {index} 页\n{page.extract_text() or ''}" for index, page in enumerate(pdf.pages[:40], 1))
+    return "\n\n".join(f"第 {index} 页\n{page.extract_text() or ''}" for index, page in enumerate(pdf.pages, 1))
 
 
 def _check_container(path, suffix):
@@ -124,22 +125,25 @@ def _check_container(path, suffix):
             raise Failure("RESOURCE_LIMIT", "Office 文件展开后超出读取上限。")
 
 
-def _read(path, suffix):
+def _read(path, suffix, cursor):
     if not path.is_file():
         raise FileNotFoundError()
     if path.stat().st_size > MAX_READ_BYTES:
-        raise Failure("RESOURCE_LIMIT", "当前单文件读取上限为 4 MiB。")
+        raise Failure("RESOURCE_LIMIT", "当前单文件读取上限为 32 MiB。")
     if suffix in RICH:
         _check_container(path, suffix)
-        body = _read_rich(path, suffix)
-        note = "仅提取正文，图片、版式和扫描页需要阅读模块。PDF 和幻灯片最多提取前 40 页。"
+        body = _read_rich(path, suffix)[cursor:cursor+READ_CHARS+1]
+        note = "仅提取正文，图片、版式和扫描页需要阅读模块。"
     elif suffix in TEXT:
         with path.open("r", encoding="utf-8-sig") as stream:
-            body = stream.read(MAX_TEXT + 1)
+            if cursor:
+                stream.read(min(cursor,MAX_READ_BYTES))
+            body = stream.read(READ_CHARS+1)
         note = None
     else:
         raise Failure("FORMAT_UNSUPPORTED", "此处支持 UTF-8 文本、DOCX、PPTX、PDF。")
-    return {"text": body[:MAX_TEXT], "truncated": len(body) > MAX_TEXT, "note": note}
+    more=len(body)>READ_CHARS
+    return {"text":body[:READ_CHARS],"truncated":more,"next_cursor":cursor+READ_CHARS if more else None,"note":note}
 
 
 def _generate(path, suffix, text):
@@ -154,10 +158,12 @@ def _generate(path, suffix, text):
     elif suffix == ".pptx":
         from pptx import Presentation
         slides = Presentation()
-        for block in text.split("\f")[:40]:
+        if text.count("\f")>=10000:
+            raise Failure("RESOURCE_LIMIT","单份幻灯片超过 10000 页，请分成多个文件。")
+        for block in text.split("\f"):
             slide = slides.slides.add_slide(slides.slide_layouts[1])
             title, _, body = block.partition("\n")
-            slide.shapes.title.text = title[:100] or " "
+            slide.shapes.title.text = title or " "
             slide.placeholders[1].text = body
         slides.save(path)
     elif suffix == ".pdf":
@@ -184,10 +190,14 @@ def execute(root, operation, args, expected):
         raise Failure("STALE_TARGET", "目标在确认期间变化，请重新检查。")
     path = current["paths"][0]
     suffix = path.suffix.lower()
+    cursor=args.get("cursor",0)
+    if type(cursor) is not int or cursor<0:
+        raise Failure("INVALID_ARGUMENT","cursor 使用上次返回的非负 next_cursor，首次填 0。")
     if operation == "list":
         if not path.is_dir():
             raise FileNotFoundError()
         entries = []
+        skipped = 0
         with os.scandir(path) as rows:
             for item in rows:
                 if private(item.name):
@@ -197,19 +207,23 @@ def execute(root, operation, args, expected):
                 except Failure:
                     continue
                 if info:
+                    if skipped<cursor:
+                        skipped+=1
+                        continue
                     entries.append({"name": item.name, "directory": stat.S_ISDIR(info.st_mode), "size": info.st_size})
-                if len(entries) > 200:
+                if len(entries)>LIST_ITEMS:
                     break
-        entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
-        return {"entries": entries[:200], "truncated": len(entries) > 200}
+        more=len(entries)>LIST_ITEMS
+        page=sorted(entries[:LIST_ITEMS],key=lambda item: (not item["directory"],item["name"].casefold()))
+        return {"entries":page,"truncated":more,"next_cursor":cursor+LIST_ITEMS if more else None}
     if operation == "read":
-        return _read(path, suffix)
+        return _read(path,suffix,cursor)
     if operation == "mkdir":
         path.mkdir()
     elif operation == "write":
         text = args.get("text")
         if not isinstance(text, str) or len(text) > MAX_TEXT:
-            raise Failure("INVALID_ARGUMENT", "一次可写入最多 20,000 字符。")
+            raise Failure("INVALID_ARGUMENT", "一次可写入最多 400 万字符。")
         if path.exists() and (suffix in RICH or not args.get("overwrite")):
             raise Failure("TARGET_EXISTS", "目标已存在。富文本文档请写到新文件，以保护原件。")
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".dayscom-", delete=False) as stream:

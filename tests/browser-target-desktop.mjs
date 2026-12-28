@@ -72,6 +72,21 @@ app.whenReady().then(async()=>{
     control.finish(runId);
     return {pixel,captureMs,focused:window.isFocused(),attached:!!browser.view,button:after.controls.find(item=>item.role==='button').target};
   },mode);
+  const rejected=await workbench.evaluate(async()=>{
+    const browser=global.browserUnderTest;
+    const control=browser.control,wc=browser.view.webContents,run_id='stale-controls',grant=control.grant();
+    const invoke=(action,target='')=>control.run({run_id,grant,args:{action,target,value:''}});
+    const first=(await invoke('observe')).controls[0].target;
+    await wc.executeJavaScript("document.querySelector('button').replaceWith(document.querySelector('button').cloneNode(true))");
+    const replaced=await invoke('click',first).catch(error=>error.code);
+    const second=(await invoke('observe')).controls[0].target;
+    await wc.executeJavaScript("document.body.insertAdjacentHTML('beforeend','<div id=cover style=position:fixed;inset:0></div>')");
+    const obscured=await invoke('click',second).catch(error=>error.code);
+    await wc.executeJavaScript("document.querySelector('#cover').remove()");
+    control.finish(run_id);
+    return {replaced,obscured};
+  });
+  assert.deepEqual(rejected,{replaced:'STALE_TARGET',obscured:'TARGET_OBSCURED'});
   const visible=await evaluate('visible');
   assert.deepEqual(visible.pixel,[104,72,36]);
   assert.match(visible.button,/:1$/);
@@ -138,6 +153,29 @@ app.whenReady().then(async()=>{
         write(reply);
       }
     };
+    const largeBytes=await workbench.evaluate(async(_electron,expected)=>{
+      const browser=global.browserUnderTest;
+      const wc=browser.tabs.get(browser.id).view.webContents;
+      await wc.executeJavaScript(`{
+        const sample=document.createElement('section');
+        sample.id='large-sample';
+        for (let i=0;i<850;i++) {
+          const button=document.createElement('button');
+          button.textContent='Sample item '+i;
+          sample.append(button);
+        }
+        document.body.append(sample);
+      }`);
+      try {
+        const {payload}=await global.browserFrameworkRequest({command:'cdp',expected,
+          method:'Accessibility.getFullAXTree',params:{}});
+        return Buffer.byteLength(JSON.stringify(payload));
+      } finally {
+        await wc.executeJavaScript("document.querySelector('#large-sample').remove()");
+      }
+    },frameworkRun.page);
+    assert.ok(largeBytes>850*1024);
+    console.log('Browser Use accessibility response bytes:',largeBytes);
     const state=await run('observe');
     const node=/\[(\d+)\] button[^\n]*4/.exec(state);
     assert.ok(node,state);
@@ -254,20 +292,36 @@ app.whenReady().then(async()=>{
         assert.match(await run('observe',null,game),/Fifteen/i);
         const changed=await workbench.evaluate(async (_electron,expected)=>{
           const wc=global.browserUnderTest.tabs.get(expected.tab_id).view.webContents;
-          const canvas=()=>wc.executeJavaScript("document.querySelector('canvas')?.toDataURL()");
-          for(let attempt=0;attempt<20 && !await canvas();attempt++) {
+          const getState=()=>wc.executeJavaScript(`(()=>{
+            const canvas=[...document.querySelectorAll('canvas')].find(c=>c.offsetWidth && c.offsetHeight);
+            return {width:canvas?.width,height:canvas?.height,count:document.querySelectorAll('canvas').length,
+              content:canvas?.toDataURL(),ready:document.readyState,inputs:window.testInputEvents};
+          })()`);
+          let frame=await getState();
+          for(let attempt=0;attempt<100 && (!frame.content || frame.ready!=='complete');attempt++) {
             await new Promise(resolve=>setTimeout(resolve,100));
+            frame=await getState();
           }
-          await wc.executeJavaScript("document.querySelector('canvas')?.focus()");
-          const initial=await canvas();
+          const {content,...diagnostic}=frame;
+          if(!content) return {...diagnostic,changed:false};
+          await wc.executeJavaScript(`window.testInputEvents=0;
+            window.addEventListener('keydown',event=>{if (event.isTrusted) window.testInputEvents++;},true);
+            [...document.querySelectorAll('canvas')].find(c=>c.offsetWidth && c.offsetHeight)?.focus();`);
           for (const key of ['ArrowLeft','ArrowUp','ArrowRight','ArrowDown']) {
+            const initial=await getState();
             await global.browserFrameworkRequest({command:'key',expected,key});
-            await new Promise(resolve=>setTimeout(resolve,125));
-            if (initial && initial!==await canvas()) return true;
+            for(let attempt=0;attempt<10;attempt++){
+              await new Promise(resolve=>setTimeout(resolve,100));
+              const state=await getState();
+              if (state.inputs>initial.inputs && state.content && initial.content!==state.content) {
+                return {...diagnostic,inputs:state.inputs,changed:true};
+              }
+            }
           }
-          return false;
+          return {...diagnostic,inputs:(await getState()).inputs,changed:false};
         },game);
-        assert.equal(changed,true);
+        console.log('Puzzle input and visible canvas:',changed);
+        assert.equal(changed.changed,true);
       });
       await publicCheck('MDN public CC0 video player',async()=>{
         await open('https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4');

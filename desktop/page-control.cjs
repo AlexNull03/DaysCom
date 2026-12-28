@@ -72,7 +72,7 @@ class PageControl {
     const current=this.session.check(approved,{page:expected,interaction:!!expected});
     if (expected && !current.read) throw failure('PERMISSION_DENIED','当前页面不可读取。');
     if (expected?.input_sequence!==undefined && expected.input_sequence!==this.session.humanInput) {
-      throw failure('STALE_TARGET','网页已收到真人输入，请重新观察。');
+      throw failure('STALE_TARGET','网页已收到真人输入，请重新观察。','human_input');
     }
     return current;
   }
@@ -158,12 +158,12 @@ class PageControl {
     if (['canvas_click','visual_click'].includes(command)) return this.clickVisual(wc,page,request,turn,guard);
     if (command!=='observe') {
       turn.frame=null;
-      if (turn.observation?.sequence!==page.sequence) throw failure('STALE_TARGET','请先观察活动页面。');
+      if (command!=='scroll' && (turn.observation?.sequence!==page.sequence || turn.observation.humanInput!==this.session.humanInput)) throw failure('STALE_TARGET','请先观察活动页面。');
     }
     if (command==='scroll') {
-      if (!['up','down'].includes(args.value) && !(/^[+-]?[0-9]{1,4}$/.test(args.value) &&
-          Math.abs(Number(args.value))>=1 && Math.abs(Number(args.value))<=1800)) {
-        throw failure('INVALID_ARGUMENT','滚动请用 up、down 或正负 1–1800 像素。');
+      if (!['up','down'].includes(args.value) && !(/^[+-]?[0-9]{1,8}$/.test(args.value) &&
+          Math.abs(Number(args.value))>=1 && Math.abs(Number(args.value))<=99999999)) {
+        throw failure('INVALID_ARGUMENT','滚动请用 up、down 或正负 1–99999999 像素。');
       }
       guard();
       const motion=await evaluate(wc,scrollDocument,'direct',args.value);
@@ -225,7 +225,7 @@ class PageControl {
       const tab=this.browser.tabs.get(current.id);
       if (tab?.error) throw failure('PAGE_LOAD_FAILED','网页加载失败，请检查标签页。');
       if (current.read && tab?.ready && tab.view.webContents.getURL()===tab.url) return this.publicPage();
-    },8000,signal);
+    },60000,signal);
     if (!page) throw failure('PAGE_LOADING','活动标签尚未达到可观察状态，请检查是否仍在加载。');
     return page;
   }
@@ -268,9 +268,9 @@ class PageControl {
     if (!coords) throw Object.assign(new Error('请提供截图像素坐标 x,y。'),{code:'INVALID_ARGUMENT'});
     const [x,y]=coords.slice(1).map(Number);
     if (!shot?.approved || shot.id!==args.target || shot.wc!==wc || shot.sequence!==page.sequence ||
-        shot.until<Date.now() || shot.humanInput!==this.session.humanInput || shot.zoom!==wc.getZoomFactor() ||
+        shot.humanInput!==this.session.humanInput || shot.zoom!==wc.getZoomFactor() ||
         x>=shot.inputWidth || y>=shot.inputHeight) {
-      throw failure('VISUAL_TARGET_STALE','截图标识无效或已使用，请重新截图并取得有效分析。');
+      throw failure('VISUAL_TARGET_STALE','截图标识无效或已使用，请重新 browser_view，使用新 vision.id。');
     }
     guard();
     const px=x*shot.viewport.width/shot.inputWidth,py=y*shot.viewport.height/shot.inputHeight;
@@ -340,7 +340,7 @@ class PageControl {
       turn.frame=null;
     }});
     return {action:args.action,x,y,hit:control?'control':'canvas',verified:false,frame:verifiedFrame?'cross_origin':'page',
-      detail:'已发送点击。先 observe 检查页面，画布变化需重新截图验证。'};
+      detail:'点击已发送，vision.id 已消耗。核对新画面或控件后再决定下一步。'};
   }
 
   async capture(approved, format, visualRun, {provisional=false,signal}={}) {
@@ -354,6 +354,7 @@ class PageControl {
       this.activate(visualRun);
     }
     const page=await this.readyPage(approved,signal);
+    if (turn) await this.session.quiet(approved,page,signal);
     const guard=()=>{
       if (signal?.aborted || turn && this.runId!==visualRun) throw failure('CANCELLED','截图已停止。');
       this.session.check(approved,{page});
@@ -367,7 +368,7 @@ class PageControl {
     guard();
     if (locked) throw failure('PERMISSION_DENIED','含凭据输入字段的页面无法提取。');
     const id=randomUUID();
-    const viewport=turn && format==='png' && await evaluate(wc,interact,{action:'freeze',observeId:id});
+    const viewport=turn && format==='png' && await evaluate(wc,interact,{action:'freeze',observeId:id,previousId:turn.lastAccepted});
     const zoom=wc.getZoomFactor(), humanInput=this.session.humanInput;
     const bytes=format==='png' ? (await captureViewport(wc,guard,signal)).toPNG() :
       await wc.printToPDF({printBackground:true});
@@ -375,19 +376,21 @@ class PageControl {
       scrollX===x && scrollY===y && innerWidth===width && innerHeight===height,viewport);
     guard();
     if (!sameViewport || visualRun && humanInput!==this.session.humanInput) {
-      throw failure('VISUAL_TARGET_STALE','截图期间视口或用户输入发生变化，请重新观察。');
+      throw failure('VISUAL_TARGET_STALE','截图期间视口或用户输入发生变化，请重新观察。',
+        humanInput!==this.session.humanInput?'human_input':'viewport');
     }
     if (!bytes?.length || bytes.length>16*1024*1024) throw failure('RESOURCE_LIMIT','网页素材为空或过大。');
     let vision;
     if (viewport && format==='png' && ['running','shared'].includes(this.state)) {
       const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
       turn.frame={id,wc,sequence:page.sequence,viewport,width,height,inputWidth:width,inputHeight:height,zoom,
-        approved:!provisional,humanInput:this.session.humanInput,until:Date.now()+75000};
+        approved:!provisional,humanInput:this.session.humanInput};
       vision={id,width,height};
     }
     this.lastRead=new Date().toISOString();
     this.browser.publish();
-    return {bytes,vision,page:{...this.publicPage(),captured_at:this.lastRead}};
+    return {bytes,vision,page:{...this.publicPage(),captured_at:this.lastRead,
+      ...(viewport?.control_changes?{control_changes:viewport.control_changes}:{})}};
   }
 
   async acceptImage(runId, id, approved, page, sample) {
@@ -395,14 +398,14 @@ class PageControl {
     const turn=this.session.turn(runId);
     const frame=turn.frame;
     const fresh=()=>frame && frame===turn.frame && frame.id===id && frame.humanInput===this.session.humanInput &&
-      frame.until>=Date.now() && frame.zoom===frame.wc.getZoomFactor();
+      frame.zoom===frame.wc.getZoomFactor();
     if (!fresh()) {
-      throw failure('VISUAL_TARGET_STALE','画面分析返回时截图已过期，请重新观察。');
+      throw failure('VISUAL_TARGET_STALE','画面分析返回时截图已过期，请重新观察。','frame');
     }
     const sameViewport=await evaluate(frame.wc,({x,y,width,height})=>
       scrollX===x && scrollY===y && innerWidth===width && innerHeight===height,frame.viewport);
     this.validate(approved,page);
-    if (!sameViewport || !fresh()) throw failure('VISUAL_TARGET_STALE','网页视口已变化，请重新观察。');
+    if (!sameViewport || !fresh()) throw failure('VISUAL_TARGET_STALE','网页视口已变化，请重新观察。','viewport');
     if (sample) {
       if (!Number.isSafeInteger(sample.width) || !Number.isSafeInteger(sample.height) ||
           sample.width<1 || sample.height<1 || sample.width>frame.width || sample.height>frame.height) {
@@ -412,7 +415,8 @@ class PageControl {
       frame.inputHeight=sample.height;
     }
     frame.approved=true;
-    frame.until=Date.now()+60000;
+    turn.lastAccepted=id;
+    turn.observedInput=frame.humanInput;
   }
 
   captureGrant(approved, runId) {

@@ -2,7 +2,21 @@
 
 一个让用户决定何时陪伴、看什么、能做什么的桌面智能体。希望它既能在聊天中记住前情，也能在读书、看视频、浏览网页和安排生活时理解眼前的内容；用户关掉授权后，它应当停下来。
 
-**0.1.15 · 长对话和网页操作恢复。** 「设置 → 高级」可调整每条消息的对话与工具轮数，普通和网页主对话默认 2000 轮。网页浮窗支持回到最新，工具错误给出纠正建议，异常后保留已执行的进度。 [修订规范](doc/0.1.15%20修订规范.md) · [执行计划与验收](doc/执行计划与验收标准.md#长对话与网页恢复验收)
+**0.1.16 repair2 · 挂载对话的完整显示。** [同版修订](doc/0.1.16%20修订规范.md#repair2-挂载对话的可见范围)
+
+退出旧程序，将 `DaysCom-0.1.16-repair2.zip` 解压到独立目录并运行 `DaysCom.exe`。视频、阅读、日程、日记和网页对话都可以在顶部点「加载更早消息」。焦点在消息区时按 Home 到当前已载入内容的开头，按 End 或点「回到最新」看末尾。很矮的浮窗用向下箭头表示「回到最新」。
+
+**0.1.16 repair1 · 共同操作与边玩边聊。** [同版修订](doc/0.1.16%20修订规范.md#共同使用与对话插入)
+
+网页挂载后开启 Browser Use，在约定回合可直接操作网页。Agent 读图时也能操作，画面变动会让它先重看。网页任务运行时可以在浮窗或主聊天发补充消息。停止回复和终止 AI 使用仍然独立可用。模型能在操作或等待中说话，实际接话时间取决于所选模型。
+
+**0.1.16 · 网页直读与对话连续性。** [修订规范](doc/0.1.16%20修订规范.md) · [验收](doc/执行计划与验收标准.md#0116-对话连续性验收)
+
+对话连续性是长期交付条件。工具、模型、网络、后台超时或进程故障都不能让用户只看到工具卡、空白回复或无缘由的结束。能纠正的先纠正，暂时失败时从最近已知进度恢复。已派发或结果未知的动作先只读核对，禁止重放。仍无法完成时在同一会话说明进度、原因和具体下一步，并保留继续发消息的入口。尊重用户停止、撤权和接管。
+
+在「设置 → 供应商 → 模型原生能力」为当前对话模型声明图片理解后即可读图。普通截图只存本机。直接读图把当前标签可见画面的 PNG 发给该模型，登录凭据留在本机。单独委派才会调用图片用途模型。请留意截图中可见的个人信息。
+
+「设置 → 高级」默认 2000 轮、连续无响应 300 秒。两项可填 0 关闭本地限制。长任务会增加模型费用和存储用量。
 
 ## 使用入口
 
@@ -11,7 +25,7 @@
 - 阅读支持本地 PDF、图片与 UTF-8 文本。Office 转换需要 LibreOffice 的 soffice 在 PATH 中。扫描页识别依赖 Windows OCR 语言包和本机脚本执行策略。
 - 视频支持本地播放、保存画面与导出片段。可选用已声明原生能力的模型处理用户手动选择的媒体文件。
 - 浏览器使用独立 Chromium 视图。在右栏选择会话，Browser Use 关闭时可选不共享、共享当前界面或共享整个网页。开启 Browser Use 后按任务读取网页。询问执行可以确认一组操作，自由执行可以连续操作，控制条可暂停、终止或交还网页操作。
-- 在「设置 → 模型与用途」可验证网页直接读图。验证只发送一张含随机数字的合成图。需要按当前画面决策时由挂载模型直接看图。委派具体读图问题时才使用图片理解用途。 [0.1.14 修订规范](doc/0.1.14%20修订规范.md)
+- 选用已声明图片理解能力的对话模型即可直接看授权网页。网页在本机浏览器打开，只有读图时才把本机截图发送给当前模型。图片理解默认模型用于显式委派。普通截图仅本地保存。
 - 日记可按日期浏览及恢复历史修订。日程提醒与主动计划仅在应用运行时检查。主动调用模型会产生供应商费用，请根据需要开启。
 - 本地服务支持生成待审代码并写入授权工作区。命令隔离执行、完整 Browser Use、真实供应商端到端能力、安装升级和跨机兼容性仍待验收。
 
@@ -57,31 +71,33 @@ $env:PYTHONPATH = 'service'
 npm.cmd test
 npm.cmd run test:desktop
 node tests/floating-history.mjs
+node tests/scene-history.mjs
 node tests/browser-target-desktop.mjs
 ```
 
-桌面测试启动独立的本机测试服务和临时用户库。布局与错误截图在本机 `test-results/desktop/`。保持上述 PYTHONPATH 后，可用 `.\.dayscom-venv\Scripts\python.exe -B -X utf8 tests/long_chat.py` 单独跑默认 2000 轮压力测试。该测试在内存中模拟模型响应，实际执行 SDK 工具和数据库写入，不使用供应商账户。
+桌面测试启动独立的本机测试服务和临时用户库。布局与错误截图在本机 `test-results/desktop/`。保持上述 PYTHONPATH 后，可用 `.\.dayscom-venv\Scripts\python.exe -B -X utf8 tests/long_chat.py` 单独跑默认 2000 轮压力测试。加 `--unlimited` 验证不限轮数时可跨过 2000 轮。该测试在内存中模拟模型响应，实际执行 SDK 工具和数据库写入，不使用供应商账户。
 
 应用无法连接后端时，先检查 `.dayscom-venv` 的 Python 和依赖，并重新运行构建。默认用户数据由 Electron 写入本机应用数据目录下的 `profiles-v1/`。
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.15**，保留既有发行包。构建时从独立目录加入锁定的 Browser Use 运行组件。 [0.1.15 修订规范](doc/0.1.15%20修订规范.md) · [问题报告](doc/错误与问题汇报.md)
+当前开发版为 **0.1.16**，保留既有发行包。构建时从独立目录加入锁定的 Browser Use 运行组件。 [0.1.16 修订规范](doc/0.1.16%20修订规范.md) · [问题报告](doc/错误与问题汇报.md)
 
 Windows 提供用户安装包、数据随目录保存的便携包，以及与安装版同用 Electron 用户目录的免安装包。便携包的系统凭据仍由本机凭据库管理。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path -LiteralPath 'release/DaysCom-0.1.15/DaysCom.exe').Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path -LiteralPath 'release/DaysCom-0.1.16/DaysCom.exe').Path
 node tests/desktop.mjs
 node tests/floating-history.mjs
+node tests/scene-history.mjs
 node tests/layout.mjs
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --archive
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --portable
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py --installer "C:\path\to\ISCC.exe"
 ```
 
-同版本修订可给构建、压缩、便携和安装版命令各加同一个 `--revision repair1`，生成独立文件名，应用版本保持 package.json 中的值。0.1.11 支持在后台取图和点击当前授权标签，标准 15×15 同屏五子棋可在检测到有效落子后继续。详情见[修订规范](doc/0.1.11%20修订规范.md)。
+同版本修订可给构建、压缩、便携和安装版命令各加同一个 `--revision repair2`，测试时把 `DAYSCOM_TEST_EXE` 指向 `release/DaysCom-0.1.16-repair2/DaysCom.exe`。应用版本保持 package.json 中的值。0.1.11 支持在后台取图和点击当前授权标签，标准 15×15 同屏五子棋可在检测到有效落子后继续。详情见[修订规范](doc/0.1.11%20修订规范.md)。
 
 打包产物保存在本机 release 目录。ZIP 内包括运行时、应用资源、FFmpeg 和许可说明。应用数据与 API 凭据存储在应用包外。开发包需独立评估签名、升级恢复与分发许可后再正式发布。
 

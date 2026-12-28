@@ -26,9 +26,24 @@ await mkdir(evidence, { recursive: true });
 await writeFile(path.join(sandbox, 'sample.txt'), '回归数据', 'utf8');
 
 const recorded = [];
-let transientRequests=0,afterClickRequests=0;
-let releaseDelayedNavigation;
+let transientRequests=0,afterClickRequests=0,afterReadRequests=0;
+let releaseDelayedNavigation, recoveryPage, finishVideoReply;
+let sessionViews=0, recoveryShots=0;
+let duoShots=0,duoPage,notifyPicture;
+const readingPicture=new Promise(resolve=>{notifyPicture=resolve;});
+let abandonedPicture=false;
+const preemptMs=[];
+async function humanGesture() {
+  await app.evaluate(({BrowserWindow,webContents})=>{
+    const owner=BrowserWindow.getAllWindows().find(w=>!w.getParentWindow());
+    owner.focus();
+    const wc=webContents.getAllWebContents().find(c=>c.getURL().endsWith('/duo'));
+    wc.focus();
+    for(const type of ['mouseDown','mouseUp']) wc.sendInputEvent({type,x:35,y:52,button:'left',clickCount:1});
+  });
+}
 let directImageCount=0, directRecoveryCount=0, directTimeoutClosed=false;
+let directTimeoutMs=0;
 let savedBrowserImageId, delegatedBrowserImage;
 const relayPeers=new Set();
 const gameHTML=`<canvas width="600" height="400" style="position:fixed;left:15%;top:28%;width:70%;height:65%"></canvas>
@@ -46,6 +61,39 @@ const iframeGame=createServer((_req,res)=>{
 await new Promise(resolve=>iframeGame.listen(0,'127.0.0.1',resolve));
 const gameURL=`http://127.0.0.1:${iframeGame.address().port}/board`;
 const mock = createServer(async (req, res) => {
+  if (req.url==='/start-session') {
+    res.writeHead(302,{'Set-Cookie':'fixture-local=browser-only; HttpOnly; Path=/restricted','Location':'/restricted?view=private-fixture'});
+    res.end();return;
+  }
+  if (req.url==='/restricted?view=private-fixture') {
+    assert.match(req.headers.cookie||'',/fixture-local=browser-only/);
+    sessionViews++;
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<!doctype html><title>已授权的交互页</title><body style="height:240vh">
+      <button style="position:fixed;top:22%;left:20%;width:120px;height:60px;background:#16e8b6">目标甲</button>
+      <button style="position:fixed;top:22%;left:60%;width:120px;height:60px">目标乙</button>
+      <script>window.hitLog=[];const buttons=[...document.querySelectorAll("button")];
+      buttons.forEach((b,i)=>b.onclick=e=>{if(!e.isTrusted)return;
+        hitLog.push(i);b.textContent='已处理'+i;b.style.background='white';
+        if(i===0)buttons[1].style.background='#16e8b6';
+      });</script>`);
+    return;
+  }
+  if (req.url==='/duo') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<!doctype html><title>交替协作页</title>
+      <button style="position:fixed;left:5px;top:5px;width:105px;height:85px">用户回应</button>
+      <button style="position:fixed;left:20%;top:48%;width:90px;height:64px;background:#16e8b6">开始</button>
+      <button style="position:fixed;left:57%;top:48%;width:90px;height:64px">继续</button>
+      <script>window.turns=[];const choices=[...document.querySelectorAll('button')];
+      choices.forEach((b,i)=>b.onclick=e=>{
+        if(!e.isTrusted)return;
+        turns.push(i);
+        b.textContent='收到'+turns.length;
+        if(i===1){b.style.background='white';choices[2].style.background='#16e8b6';}
+      });</script>`);
+    return;
+  }
   if (req.url==='/long-page') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<!doctype html><title>长页移动测试</title><main style="height:160vh">起点</main>
@@ -133,6 +181,28 @@ const mock = createServer(async (req, res) => {
     res.end(`<title>跨域棋盘宿主</title><iframe name="dayscom-test-board" src="${gameURL}" style="position:fixed;inset:4%;width:91%;height:91%;border:0"></iframe>`);
     return;
   }
+  if (req.url === '/dense-view') {
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<title>密集控件与连续取图</title><style>
+      body{margin:0;display:grid;grid-template-columns:repeat(16,1fr)}
+      button{height:8vh;font-size:10px;padding:0;border:0}
+      button.active{background:#16e8b6}</style>
+      <body><script>globalThis.selections=[];
+      for(let n=1;n<=160;n++){
+        const b=document.createElement('button');
+        b.textContent=n===5||n===6?'相同':'项'+n;
+        b.onclick=e=>{
+          if (!e.isTrusted) return;
+          selections.push(n);
+          b.textContent='状态'+selections.length;
+          const buttons=document.querySelectorAll('button');
+          document.querySelector('.active')?.classList.remove('active');
+          buttons[[95,35,132,76,112,26][selections.length-1]-1]?.classList.add('active');
+        };
+        document.body.append(b);
+      }</script>`);
+    return;
+  }
   if (req.url === '/example') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(`<title>本机试验页面</title><input aria-label="示例表单"><p>真实 Chromium 页面</p><button onclick="this.textContent='已展开详情'">展开详情</button>
@@ -186,16 +256,11 @@ const mock = createServer(async (req, res) => {
     return;
   }
   if ((prompt==='服务临时中断' && ++transientRequests===1) ||
+      (prompt==='只读后断线' && payload.messages.some(m=>m.role==='tool') && ++afterReadRequests===1) ||
       (prompt==='执行一次后断线' && payload.messages.filter(m=>m.role==='tool').length===2)) {
     if (prompt==='执行一次后断线') afterClickRequests++;
     res.writeHead(503,{'Content-Type':'application/json'});
     res.end(JSON.stringify({error:{message:'fixture service interruption'}}));
-    return;
-  }
-  if (!payload.stream && Array.isArray(prompt) && prompt.some(part=>part.text?.includes('六位数字'))) {
-    const encoded=photo.image_url.url.split(',')[1];
-    const answer=await execute(python,[path.join(root,'tests','seed_desktop.py'),'read-vision-probe',encoded],{env});
-    nonstream(answer.stdout.trim());
     return;
   }
   if (!payload.stream && typeof prompt==='string' && prompt.includes('"已知结果"') && prompt.includes('"当前网页可读资料"')) {
@@ -249,6 +314,18 @@ const mock = createServer(async (req, res) => {
     id: 'fixture-chat-1', object: 'chat.completion.chunk', created: 1700000000, model: 'dayscom-test-model',
     choices: usage ? [] : [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}),
   }) + '\n\n');
+  const locateMarker=async photo=>app.evaluate(({nativeImage},url)=>{
+    const img=nativeImage.createFromDataURL(url);
+    const {width,height}=img.getSize(),pixels=img.toBitmap();
+    let sx=0,sy=0,count=0;
+    for(let y=0;y<height;y++) for(let x=0;x<width;x++){
+      const offset=(y*width+x)*4;
+      if(pixels[offset]===182 && pixels[offset+1]===232 && pixels[offset+2]===22){
+        sx+=x;sy+=y;count++;
+      }
+    }
+    return {width,height,x:Math.round(sx/count),y:Math.round(sy/count),count};
+  },photo.image_url.url);
   const end = () => {
     event({}, null, { total_tokens: 22, prompt_tokens: 17, completion_tokens: 5 });
     res.end('data: [DONE]\n\n');
@@ -257,7 +334,7 @@ const mock = createServer(async (req, res) => {
   if (prompt==='服务临时中断') {
     event({content:'服务已经恢复。'});event({},'stop');end();return;
   }
-  if (['普通连续调用','网页连续调用','验证轮数边界','纠正批量参数','执行一次后断线','核对滚动边界'].includes(prompt)) {
+  if (['只读后断线','普通连续调用','网页连续调用','验证轮数边界','纠正批量参数','执行一次后断线','核对滚动边界'].includes(prompt)) {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const send=(name,args)=>{
       event({tool_calls:[{index:0,id:'check-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
@@ -268,6 +345,13 @@ const mock = createServer(async (req, res) => {
     const observe={action:'observe',target:'',value:''};
     const scroll=value=>({action:'scroll',target:'',value});
     const key=target=>({action:'key',target,value:''});
+    if (prompt==='只读后断线') {
+      if (!calls.length) return send('state_query',{});
+      assert.equal(calls.length,1);
+      assert.equal(calls[0].ok,true);
+      assert.ok(!payload.tools?.length && !payload.tool_choice);
+      return respond('沿用刚才的查询继续回答。');
+    }
     if (prompt==='纠正批量参数') {
       if (!calls.length) return batch([key('ArrowLeft'),scroll('0'),observe]);
       if (calls.length===1) {
@@ -299,10 +383,16 @@ const mock = createServer(async (req, res) => {
       }
       assert.equal(calls[2].data.scrolled,false);
       if (calls.length===3) return send('browser_action',observe);
-      assert.equal(calls.length,4);
-      return batch([scroll('down'),observe]);
+      if(calls.length===4) return batch([scroll('down'),observe]);
+      assert.ok(calls[4].data.steps[0].guidance.includes('没有位移'));
+      return respond('连续同向滚动没有带来位移，改用可见控件。');
     }
-    if (calls.length<13 || prompt==='验证轮数边界') return send('state_query',{});
+    const lastId=payload.messages.findLast(m=>m.role==='tool')?.tool_call_id;
+    const count=lastId?Number(lastId.split('-').at(-1))+1:0;
+    if (count<13 || prompt==='验证轮数边界') {
+      event({tool_calls:[{index:0,id:'state-'+count,type:'function',function:{name:'state_query',arguments:'{}'}}]});
+      event({},'tool_calls');end();return;
+    }
     return respond(prompt+'通过。');
   }
   if (prompt==='验证截图工具分工' || prompt==='限定图片分析测试') {
@@ -340,6 +430,183 @@ const mock = createServer(async (req, res) => {
     }
     event({},'stop');end();return;
   }
+  if (['读图时接话','先别操作，陪我聊两句','你觉得呢'].includes(prompt)) {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'talk-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    if (!calls.length) return send('browser_view',{});
+    if (prompt==='读图时接话') {
+      assert.ok(photo);
+      res.once('close',()=>{abandonedPicture=true;});
+      notifyPicture();
+      return;
+    }
+    if (prompt==='先别操作，陪我聊两句'){
+      assert.ok(abandonedPicture && calls[0].data.previous_frame && photo);
+      return send('scene_wait',{kind:'browser_input',value:0,seconds:45,say:'好，陪你聊。'});
+    }
+    assert.equal(calls.at(-1).data.status,'message');
+    assert.ok(!photo);
+    event({content:'我觉得轮流来挺有意思的。'});event({},'stop');end();return;
+  }
+  if (['连续真人输入测试','进度怎么样','就聊到这里'].includes(prompt)) {
+    const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'duo-'+duoShots,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    assert.ok(calls.every(r=>r.ok));
+    if (!calls.length) return send('browser_view',{});
+    if(prompt==='就聊到这里'){
+      assert.equal(calls.at(-1).data.status,'message');
+      assert.equal(payload.messages.filter(m=>m.role==='user' && m.content==='进度怎么样').length,1);
+      const previous=payload.messages.findIndex(m=>m.role==='user' && m.content==='进度怎么样');
+      const response=payload.messages.findIndex(m=>m.tool_calls?.some(c=>c.function.name==='scene_wait'));
+      assert.ok(previous>=0 && previous<response,'An old question was appended again after its response');
+      event({content:'好呀，咱们歇一会儿。'});event({},'stop');end();return;
+    }
+    assert.ok(photo);
+    duoShots++;
+    const last=calls.at(-1).data;
+    const point=await locateMarker(photo);
+    const hint=lastUser.find(p=>p.type==='text').text;
+    const currentId=last.vision?.id || /vision\.id 为 ([\w-]+)/.exec(hint)?.[1];
+    assert.ok(currentId);
+    const move=say=>send('browser_act_view',{action:'visual_click',target:currentId,
+      value:point.x+','+point.y,settle_ms:120,wait_for_user:45,say});
+    if(duoShots===1) return move('换你啦。');
+    assert.equal(last.sent,true);
+    if(duoShots>=2 && duoShots<=4){
+      assert.equal(last.wait_status,'ready');
+      const start=performance.now();
+      res.once('close',()=>preemptMs.push(performance.now()-start));
+      event({content:'这句旧决定不能出现。'});
+      await humanGesture();
+      return; // Deliberately no completion. Input must close this stream.
+    }
+    if(duoShots===5){
+      assert.equal(preemptMs.length,3);
+      assert.deepEqual(await duoPage.evaluate(()=>turns),[1,0,0,0,0]);
+      assert.ok(last.previous_frame && !last.vision);
+      return move('我跟上了，你继续。');
+    }
+    assert.equal(last.wait_status,'message');
+    assert.equal(payload.messages.filter(m=>m.role==='user' && m.content==='进度怎么样').length,1);
+    if(duoShots===6){
+      assert.equal(prompt,'进度怎么样');
+      return send('scene_wait',{kind:'browser_input',value:0,seconds:45,say:'两个目标都回应了。还想接着来吗？'});
+    }
+    assert.fail('unexpected extra picture');
+  }
+  if (prompt==='过期画面恢复') {
+    const calls=payload.messages.filter(item=>item.role==='tool').map(item=>JSON.parse(item.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'recover-'+calls.length+'-'+recoveryShots,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    assert.ok(!JSON.stringify(payload).includes('private-fixture'));
+    assert.ok(!JSON.stringify(payload).includes('fixture-local'));
+    if(!calls.length) return send('browser_view',{});
+    if (calls.length===2){
+      assert.equal(calls[1].error?.code,'INVALID_ARGUMENT');
+      assert.equal(calls[1].error.step,2);
+      assert.equal(calls[1].error.rule,'point_once');
+      assert.deepEqual(await recoveryPage.evaluate(()=>hitLog),[]);
+      return send('browser_view',{});
+    }
+    assert.ok(photo?.image_url.url.startsWith('data:image/png;base64,'));
+    recoveryShots++;
+    const last=calls.at(-1).data;
+    if (calls.length===1){
+      assert.ok(last.vision);
+      const step={action:'point',target:last.vision.id,value:'150,100'};
+      return send('browser_task',{goal:'连续操作',steps:[step,{...step,target:'another-id'}]});
+    }
+    if (calls.length===5){
+      assert.equal(last.sent,true);
+      assert.deepEqual(await recoveryPage.evaluate(()=>hitLog),[0,1]);
+      event({content:'新画面已核对，两个目标各一次。'});event({},'stop');end();return;
+    }
+    const point=await locateMarker(photo);
+    assert.ok(point.count>20);
+    const act=(target,value)=>send('browser_act_view',{action:'visual_click',target,value,settle_ms:160});
+    if(calls.length===4 && recoveryShots===3){
+      assert.deepEqual(await recoveryPage.evaluate(()=>hitLog),[0]);
+      assert.ok(last.control_changes.items.some(c=>c.before==='目标甲' && c.after==='已处理0'));
+      // Force a genuine viewport change while the model is reading frame 3.
+      assert.equal(await recoveryPage.evaluate(()=>{scrollBy(0,120);return scrollY}),120);
+      return act(last.vision.id,'10,10');
+    }
+    if(calls.length===4){
+      assert.equal(recoveryShots,4);
+      const hint=lastUser.find(part=>part.type==='text').text;
+      const fresh=/vision\.id 为 ([\w-]+)/.exec(hint)?.[1];
+      assert.ok(fresh && last.previous_frame && !last.vision);
+      assert.deepEqual(await recoveryPage.evaluate(()=>hitLog),[0]);
+      return act(fresh,point.x+','+point.y);
+    }
+    assert.equal(calls.length,3);
+    return act(last.vision.id,point.x+','+point.y);
+  }
+  if (prompt==='检查控件分页与反馈' || prompt==='按新图连续操作') {
+    const calls=payload.messages.filter(item=>item.role==='tool').map(item=>JSON.parse(item.content));
+    const send=(name,args)=>{
+      event({tool_calls:[{index:0,id:'dense-'+calls.length,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+      event({},'tool_calls');end();
+    };
+    const act=(action,target='',value='')=>send('browser_action',{action,target,value});
+    const last=calls.at(-1);
+    if (prompt==='检查控件分页与反馈'){
+      switch(calls.length){
+        case 0:return act('observe');
+        case 1:
+          assert.equal(last.data.controls_total,160);
+          assert.equal(last.data.controls_limited,true);
+          assert.ok(last.data.controls.some(c=>c.target==='76:项76'));
+          return act('observe',last.data.next_controls);
+        case 2:
+          assert.ok(last.data.controls.some(c=>c.target==='160:项160'));
+          assert.equal(last.data.next_controls,null);
+          return act('observe','','项159');
+        case 3:
+          assert.equal(last.data.controls[0].target,'159:项159');
+          return act('click','159');
+        case 4:
+          assert.equal(last.error.code,'TARGET_FORMAT');
+          return act('observe');
+        case 5:return act('click','相同');
+        case 6:
+          assert.equal(last.error.code,'TARGET_AMBIGUOUS');
+          return act('click','项76');
+        case 7:
+          assert.equal(last.data.sent,true);
+          return act('observe');
+        case 8:
+          assert.ok(last.data.controls.some(c=>c.target==='76:状态1'));
+          event({content:'分页和唯一名称验证通过。'});event({},'stop');end();return;
+        default:assert.fail('unexpected structural retry');
+      }
+    }
+    if (!calls.length) return send('browser_view',{});
+    assert.ok(photo && last.data?.vision);
+    assert.ok(calls.slice(0,-1).every(c=>!c.data.vision && c.data.previous_frame));
+    if(calls.length>1) {
+      assert.equal(last.data.sent,true);
+      assert.equal(last.data.hit,'control');
+      assert.notEqual(last.data.unchanged,true);
+    }
+    const point=await locateMarker(photo);
+    assert.ok(point.count>4);
+    if (calls.length<=5){
+      const {id}=last.data.vision;
+      return send('browser_act_view',{action:'visual_click',target:id,
+        value:point.x+','+point.y,settle_ms:150});
+    }
+    assert.equal(calls.length,6);
+    event({content:'六张新图已核对。'});event({},'stop');end();return;
+  }
   if (prompt==='验证挂载读图与超时续聊') {
     assert.equal(payload.model,'dayscom-test-model');
     const calls=payload.messages.filter(item=>item.role==='tool').map(item=>JSON.parse(item.content));
@@ -355,22 +622,16 @@ const mock = createServer(async (req, res) => {
       assert.ok(photo);
       assert.equal(calls[0].data.vision_route,'mounted_pending');
       directImageCount++;
-      const location=await app.evaluate(({nativeImage},url)=>{
-        const img=nativeImage.createFromDataURL(url);
-        const {width,height}=img.getSize(),pixels=img.toBitmap();
-        let sx=0,sy=0,count=0;
-        for(let y=0;y<height;y++) for(let x=0;x<width;x++){
-          const offset=(y*width+x)*4;
-          if(pixels[offset]===182 && pixels[offset+1]===232 && pixels[offset+2]===22){
-            sx+=x;sy+=y;count++;
-          }
-        }
-        return {width,height,x:Math.round(sx/count),y:Math.round(sy/count),count};
-      },photo.image_url.url);
+      const location=await locateMarker(photo);
       assert.ok(location.count>4);
       const {id,width,height}=calls[0].data.vision;
       assert.equal(width,location.width);
       assert.equal(height,location.height);
+      // Longer than the old total deadline, but never silent for the configured idle interval.
+      for(let i=0;i<4;i++){
+        await new Promise(resolve=>setTimeout(resolve,16000));
+        event({content:' '});
+      }
       return send('browser_action',{action:'visual_click',target:id,value:`${location.x},${location.y}`});
     }
     if (calls.length===2) {
@@ -387,7 +648,8 @@ const mock = createServer(async (req, res) => {
     assert.ok(photo);
     directImageCount++;
     // Leave the second image request open. The application must time it out and close the stream.
-    res.on('close',()=>{directTimeoutClosed=true;});
+    const opened=performance.now();
+    res.on('close',()=>{directTimeoutClosed=true;directTimeoutMs=performance.now()-opened;});
     return;
   }
   if (prompt==='读图超时后先聊两句') {
@@ -482,7 +744,7 @@ const mock = createServer(async (req, res) => {
     event({content:'页面已到底，没有位移。'});event({},'stop');end();return;
   }
   if (prompt==='请点击入口试试') {
-    assert.equal(payload.tool_choice?.function?.name,'browser_task');
+    assert.notEqual(payload.tool_choice?.function?.name,'browser_task');
     event({content:'点进去了！看清了虚构界面。'});event({},'stop');end();return;
   }
   if (prompt==='陪我玩联机键盘接力') {
@@ -560,6 +822,12 @@ const mock = createServer(async (req, res) => {
   if (prompt==='详情入口联调') {
     const calls=payload.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
     const vision=calls[1]?.data?.vision;
+    const entry=calls[0]?.data;
+    if (calls.length===1) {
+      assert.ok(entry.controls.some(c=>c.target.endsWith(':按此进入游戏')));
+      assert.ok(entry.controls.some(c=>c.hint));
+      assert.ok(!entry.text.includes('123456789'));
+    }
     const steps=[{action:'observe',target:'',value:''},
        {},
       {action:'visual_click',target:vision?.id,value:`${Math.floor(vision?.width/2)},${Math.floor(vision?.height/2)}`},
@@ -569,10 +837,10 @@ const mock = createServer(async (req, res) => {
       event({tool_calls:[{index:0,id:'portal-'+calls.length,type:'function',function:{
         name,arguments:JSON.stringify(steps[calls.length])}}]});event({},'tool_calls');end();return;
     }
-    const entry=calls[0].data;
-    const ok=entry?.controls.some(c=>c.target.endsWith(':按此进入游戏')) &&
-      entry.controls.some(c=>c.hint) && !entry.text.includes('123456789') &&
-      calls[2]?.data?.hit==='control' && calls[3]?.data?.title==='跨域棋盘宿主';
+    assert.equal(entry.previous_observation,true);
+    assert.equal(entry.controls,undefined);
+    assert.ok(!entry.text.includes('123456789'));
+    const ok=calls[2]?.data?.sent && calls[2]?.data?.hit==='control' && calls[3]?.data?.title==='跨域棋盘宿主';
     event({content:ok?'已复核入口跳转。':'入口测试失败'});event({},'stop');end();return;
   }
   if (prompt==='截图落子测试' || prompt==='跨域截图落子测试') {
@@ -656,6 +924,7 @@ const mock = createServer(async (req, res) => {
         function:{name:'browser_action', arguments:JSON.stringify(action)} }] });
       event({},'tool_calls'); end(); return;
     }
+    if (!JSON.parse(actions[1].content).ok) console.log('Click feedback:',JSON.parse(actions[1].content).error?.code);
     event({ content:JSON.parse(actions[1].content).ok ? '网页普通操作完成。' : '网页操作被阻止。' });
     event({},'stop'); end(); return;
   }
@@ -685,6 +954,15 @@ const mock = createServer(async (req, res) => {
     const reply=JSON.parse(finished.content);
     event({content:reply.ok?'已保留网页证据。':reply.error.code});
     event({},'stop'); end(); return;
+  }
+  if (prompt==='视频窗口流式回看') {
+    event({content:'回看开始。\n\n'+'新的一段文字。\n\n'.repeat(30)+'等待继续写入。'});
+    finishVideoReply=()=>{
+      event({content:'\n\n- 第一项\n- 第二项\n\n视频流式末段'});
+      event({},'stop');
+      end();
+    };
+    return;
   }
   if (prompt.includes('播放位置')) {
     const data = payload.messages.findLast(m => m.role === 'tool');
@@ -799,12 +1077,25 @@ try {
   await get('高级').click();
   const turnLimit=page.getByLabel('对话与工具轮数上限');
   assert.equal(await turnLimit.inputValue(),'2000');
+  const idleLimit=page.getByLabel('模型无响应等待秒数');
+  assert.equal(await idleLimit.inputValue(),'300');
+  await turnLimit.fill('0');
+  await idleLimit.fill('0');
+  await get('保存高级设置').click();
+  await show('已保存轮数和模型等待时间。');
+  await get('模型与用途').click();
+  await get('高级').click();
+  assert.equal(await turnLimit.inputValue(),'0');
+  assert.equal(await idleLimit.inputValue(),'0');
+  await page.screenshot({path:path.join(evidence,'advanced-long-tasks.png')});
+  await idleLimit.fill('22');
   await turnLimit.fill('14');
   await get('保存高级设置').click();
-  await show('已保存对话与工具轮数上限。');
+  await show('已保存轮数和模型等待时间。');
   await get('模型与用途').click();
   await get('高级').click();
   assert.equal(await turnLimit.inputValue(),'14');
+  assert.equal(await idleLimit.inputValue(),'22');
   await get('关闭').click();
   await get('关闭侧栏').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false);
@@ -846,6 +1137,11 @@ try {
   await typeSend('服务临时中断');
   await show('服务已经恢复。');
   assert.equal(transientRequests,2);
+  await typeSend('只读后断线');
+  await show('沿用刚才的查询继续回答。');
+  assert.equal(afterReadRequests,2);
+  assert.equal(await page.getByRole('article',{name:'DaysCom',exact:true}).last().locator('details').count(),1);
+  console.log('503 after a successful read-only tool preserved its result. One execution, tools disabled on resume.');
   await get('模型 · 对话默认').click();
   await get('快速模型 本机联调服务').click();
   await get('模型 · 快速模型').waitFor();
@@ -860,7 +1156,7 @@ try {
   await get('停止回复').click();
   await show('已停止回复');
   await typeSend('模拟限流');
-  await show('请求达到服务限制，请稍后重试或检查账户额度。');
+  await show('请求达到服务限制，请稍后重试或检查账户额度。你的消息已保留。我们可以先处理这个问题，再继续聊。');
   await page.screenshot({ path: path.join(evidence, 'rate-limit.png') });
   assert.ok(recorded.some(entry => entry.stream && entry.model === 'dayscom-test-model'));
 
@@ -946,6 +1242,24 @@ try {
   await page.locator('video').evaluate(v=>{v.currentTime=4.5;});
   await show('本机等待条件已到达 · 等视频位置测试');
   await page.locator('video').evaluate(v=>{v.currentTime=3.2;});
+  await page.getByRole('textbox',{name:'视频对话消息'}).fill('视频窗口流式回看');
+  await get('发送视频消息').click();
+  const videoTranscript=page.getByRole('region',{name:'视频对话记录',exact:true});
+  await videoTranscript.getByText('等待继续写入。',{exact:true}).waitFor();
+  await videoTranscript.locator('.streaming').waitFor();
+  await videoTranscript.press('Home');
+  await page.waitForFunction(()=>document.querySelector('.video-chat .floating-messages').scrollTop===0);
+  await get('回到最新').waitFor();
+  finishVideoReply();
+  await videoTranscript.getByText('视频流式末段',{exact:true}).waitFor();
+  await get('发送视频消息').waitFor();
+  assert.equal(await videoTranscript.evaluate(view=>view.scrollTop),0,'A new delta or completion must not interrupt reading');
+  await get('回到最新').click();
+  await page.waitForFunction(()=>{
+    const view=document.querySelector('.video-chat .floating-messages');
+    return view.scrollHeight-view.clientHeight-view.scrollTop<2;
+  });
+  console.log('Video chat kept the earlier messages visible during streaming and returned to the last paragraph.');
   const draggable=page.locator('.video-chat-grip');
   const initialChat=await page.locator('.video-chat').boundingBox();
   const grip=await draggable.boundingBox();
@@ -962,7 +1276,7 @@ try {
   await page.mouse.move(grip2.x+mainBounds.x-currentFloat.x-36,grip2.y+grip2.height/2,{steps:8});
   await page.mouse.up();
   assert.ok((await page.locator('.video-chat').boundingBox()).x<mainBounds.x-8);
-  const videoFloat=page.getByRole('region',{name:'视频对话'});
+  const videoFloat=page.getByRole('region',{name:'视频对话',exact:true});
   const dragEdge=async (edge,delta)=>{
     const handle=await videoFloat.locator('.edge-'+edge).boundingBox();
     const x=handle.x+(edge==='e'?2:6);
@@ -1300,16 +1614,21 @@ try {
   console.log('Local screenshot and unavailable direct read sent no images. An explicit later request used the exact stored PNG once.');
   await get('设置').click();
   await get('模型与用途').click();
-  await show('「图片理解」用于明确委派的读图任务，例如辨认已保存截图上的文字。网页直读不可用时，程序不会自动委派。');
-  await page.getByLabel('网页直接读图模型').selectOption({label:'对话默认 · 本机联调服务 · 手工'});
-  await get('验证网页直接读图').click();
-  await show('已验证挂载模型可直接读网页画面。');
+  await show('「图片理解」默认模型只在明确委派时读图。直接看图无需另行验证，也不会自动转交。');
+  const beforeImageDeclaration=recorded.length;
+  await page.getByLabel('图片理解默认模型').selectOption({label:'对话默认 · 本机联调服务 · 手工 · 待确认能力'});
+  await show('已保存图片理解默认模型。');
+  await page.getByText(/已声明图片理解，可直接看授权网页截图/).waitFor();
+  await page.getByLabel('图片理解默认模型').selectOption({label:'备用模型 · 本机联调服务 · API · 用户声明'});
+  await page.waitForFunction(()=>document.querySelector('#purpose-image option:checked')?.textContent.includes('备用模型'));
+  assert.equal(recorded.length,beforeImageDeclaration);
+  await page.screenshot({path:path.join(evidence,'image-capability.png')});
   await get('关闭').click();
   if (popup.isClosed()) popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
     await app.waitForEvent('window',{predicate:w=>w!==page});
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await popup.getByText(/先前的网页输入已发送/).first().waitFor();
+  await popup.getByText(/这次已发送 2 次网页输入，结果仍待核对/).first().waitFor();
   await web.getByText('已落子 2',{exact:true}).waitFor();
   const addressInput=page.getByRole('textbox',{name:'网址或搜索词'});
   await addressInput.fill(new URL('/portal',base).href);
@@ -1327,7 +1646,7 @@ try {
   assert.equal(await web.locator('iframe').evaluate(node=>node.contentDocument===null),true);
   await popup.getByRole('textbox',{name:'网页对话消息'}).fill('跨域截图落子测试');
   await popup.getByRole('button',{name:'发送网页消息'}).click();
-  await popup.getByText(/先前的网页输入已发送/).nth(1).waitFor();
+  await popup.getByText(/这次已发送 2 次网页输入，结果仍待核对/).nth(1).waitFor();
   await web.frameLocator('iframe').getByText('已落子 2',{exact:true}).waitFor();
   await addressInput.fill(new URL('/example',base).href);
   await addressInput.press('Enter');
@@ -1467,18 +1786,87 @@ try {
   assert.ok(relayResult.latency<700,`local relay reaction took ${relayResult.latency} ms`);
   console.log(`Browser Use local relay reaction ${Math.round(relayResult.latency)} ms, 2 trusted key presses and releases`);
   await popup.screenshot({path:path.join(evidence,'browser-relay.png')});
+  await addressInput.fill(new URL('/dense-view',base).href);
+  await addressInput.press('Enter');
+  await show('密集控件与连续取图');
+  const densePage=app.context().pages().find(w=>w.url().endsWith('/dense-view'));
+  await densePage.locator('button').last().waitFor();
+  await popupSend('检查控件分页与反馈');
+  await popup.getByText('分页和唯一名称验证通过。',{exact:true}).waitFor({timeout:25000});
+  assert.deepEqual(await densePage.evaluate(()=>selections),[76]);
+  const started=performance.now();
+  await popupSend('按新图连续操作');
+  await popup.getByText('六张新图已核对。',{exact:true}).waitFor({timeout:30000});
+  assert.deepEqual(await densePage.evaluate(()=>selections),[76,95,35,132,76,112]);
+  console.log(`Dense controls, 6 mounted PNGs, 5 trusted compound inputs in ${Math.round(performance.now()-started)} ms`);
+  await popup.screenshot({path:path.join(evidence,'browser-continuous.png')});
+  await addressInput.fill(new URL('/start-session',base).href);
+  await addressInput.press('Enter');
+  await show('已授权的交互页');
+  recoveryPage=app.context().pages().find(w=>w.url().endsWith('/restricted?view=private-fixture'));
+  await recoveryPage.getByText('目标甲').waitFor();
+  await popupSend('过期画面恢复');
+  await popup.getByText('新画面已核对，两个目标各一次。',{exact:true}).waitFor({timeout:30000});
+  assert.equal(sessionViews,1);
+  assert.equal(recoveryShots,5);
+  assert.deepEqual(await recoveryPage.evaluate(()=>hitLog),[0,1]);
+  await popup.screenshot({path:path.join(evidence,'browser-stale-recovery.png')});
+  console.log('Session-only page, invalid batch rejected before input, stale decision discarded, fresh PNG resumed with two unique trusted clicks.');
+  await addressInput.fill(new URL('/duo',base).href);
+  await addressInput.press('Enter');
+  await show('交替协作页');
+  duoPage=app.context().pages().find(w=>w.url().endsWith('/duo'));
+  await popupSend('连续真人输入测试');
+  await popup.getByText('换你啦。',{exact:true}).waitFor({timeout:12000});
+  await popup.getByText(/等待你操作网页/).waitFor();
+  await humanGesture();
+  await popup.getByText('我跟上了，你继续。',{exact:true}).waitFor({timeout:18000});
+  assert.ok(preemptMs.every(ms=>ms<5000),JSON.stringify(preemptMs));
+  assert.equal(await popup.getByText('这句旧决定不能出现。',{exact:true}).count(),0);
+  const follow=async text=>{
+    await popup.getByRole('textbox',{name:'网页对话消息'}).fill(text);
+    await popup.getByRole('button',{name:'补充网页消息',exact:true}).click();
+    await popup.getByText(text,{exact:true}).last().waitFor({timeout:8000});
+  };
+  await follow('进度怎么样');
+  await popup.getByText('两个目标都回应了。还想接着来吗？',{exact:true}).waitFor({timeout:12000});
+  await follow('就聊到这里');
+  await popup.getByText('好呀，咱们歇一会儿。',{exact:true}).waitFor({timeout:12000});
+  assert.deepEqual(await duoPage.evaluate(()=>turns),[1,0,0,0,0,2]);
+  assert.equal(duoShots,6);
+  const recentSpeech=await popup.locator('article .message-text').allInnerTexts();
+  assert.deepEqual(recentSpeech.slice(-6).map(x=>x.trim()),['换你啦。','我跟上了，你继续。','进度怎么样','两个目标都回应了。还想接着来吗？','就聊到这里','好呀，咱们歇一会儿。']);
+  await popup.screenshot({path:path.join(evidence,'browser-duo.png')});
+  console.log('Co-play: 4 user events, 2 unique agent actions, 2 messages during waits, stale streams closed in ms',preemptMs.map(Math.round));
+  await popupSend('读图时接话');
+  await Promise.race([readingPicture,new Promise((_,reject)=>setTimeout(()=>reject(new Error('no live image')),12000))]);
+  await follow('先别操作，陪我聊两句');
+  await popup.getByText('好，陪你聊。',{exact:true}).waitFor({timeout:12000});
+  await Promise.all([popup.waitForEvent('close'),popup.getByRole('button',{name:'回到主聊天'}).click()]);
+  await input.fill('你觉得呢');
+  await get('补充消息').click();
+  await show('我觉得轮流来挺有意思的。');
+  assert.deepEqual(await duoPage.evaluate(()=>turns),[1,0,0,0,0,2]);
+  assert.equal(await page.getByText('你觉得呢',{exact:true}).count(),1);
+  await page.screenshot({path:path.join(evidence,'browser-chat-followup.png')});
+  console.log('Live image cancelled on chat, continued from popup in main conversation, no additional input.');
+  await get('浏览器').click();
+  popup=app.windows().find(w=>!w.isClosed() && w.url().endsWith('?floating=1')) ||
+    await app.waitForEvent('window',{predicate:w=>w!==page});
+  await popup.waitForURL(/floating=1/);
   await addressInput.fill(new URL('/vision-board',base).href);
   await addressInput.press('Enter');
   await show('网页读图五子棋夹具');
   const visualBoard=app.context().pages().find(w=>w.url().endsWith('/vision-board'));
   await visualBoard.locator('canvas').waitFor();
   await popupSend('验证挂载读图与超时续聊');
-  await visualBoard.getByText('已收录一次白棋').waitFor({timeout:15000});
-  await popup.getByText(/等你确认这一手，我们就接着玩。/).waitFor({timeout:55000});
+  await visualBoard.getByText('已收录一次白棋').waitFor({timeout:85000});
+  await popup.getByText(/等你确认这一手，我们就接着玩。/).waitFor({timeout:80000});
   assert.deepEqual(await visualBoard.evaluate(()=>globalThis.boardActions),{trusted:1,valid:1,verifiedCell:[315,165]});
   assert.equal(directImageCount,2);
   assert.equal(directRecoveryCount,1);
   assert.equal(directTimeoutClosed,true);
+  assert.ok(directTimeoutMs>=20500 && directTimeoutMs<27000,`unexpected mounted vision timeout: ${directTimeoutMs} ms`);
   const timeoutRound=popup.locator('article').last();
   assert.equal(await timeoutRound.getByRole('button',{name:/查看素材 · 网页 · 可见截图/}).count(),2);
   await timeoutRound.locator('details').filter({hasText:'挂载模型读图'}).last().locator('summary').click();
@@ -1487,7 +1875,7 @@ try {
   await popupSend('读图超时后先聊两句');
   await popup.getByText('可以，我们先聊聊这局。',{exact:true}).waitFor();
   assert.equal(await visualBoard.evaluate(()=>globalThis.boardActions.trusted),1);
-  console.log('Mounted Chat Completions model received two actual PNG frames; timed out on the second, continued with no tools, and the canvas received exactly one click.');
+  console.log(`Mounted vision accepted the 64 s streaming decision, closed the next stream after ${Math.round(directTimeoutMs)} ms and continued chatting. Canvas received exactly one click.`);
   await Promise.all([popup.waitForEvent('close'),
     app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('?floating=1')).close())]);
   await addressInput.fill(new URL('/example',base).href);
@@ -1655,14 +2043,22 @@ try {
     await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});
     console.error((await page.locator('main').innerText().catch(() => '')).slice(-1500));
     console.error('Visible alerts:',await page.getByRole('alert').allTextContents().catch(()=>[]));
+    const floating=app.context().pages().find(w=>w.url().endsWith('?floating=1'));
+    if(floating){
+      await floating.screenshot({path:path.join(evidence,'failure-popup.png')}).catch(()=>{});
+      console.error('Current fixture reply:',(await floating.locator('article').last().innerText({timeout:1000}).catch(()=>'')).slice(-650));
+    }
     console.error('Renderer exceptions:', problems);
     console.error('PDF controls:', await page.locator('.reader-pane').textContent({ timeout: 1000 }).catch(() => 'missing'));
   }
   throw error;
 } finally {
-  if (app && failed) {
-    try { app.process().kill(); } catch {}
-  } else if (app) await app.close();
+  if (app) {
+    try { await app.close(); } catch (error) {
+      if (!failed) throw error;
+      try { app.process().kill(); } catch {}
+    }
+  }
   mock.closeAllConnections();
   await new Promise(resolve => mock.close(resolve));
   iframeGame.closeAllConnections();

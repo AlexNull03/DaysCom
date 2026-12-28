@@ -11,14 +11,14 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
   const [temperature, setTemperature] = useState('');
   const visibleModels = state.models.filter(m => m.favorite || m.id === model?.id || m.id === state.purposes?.chat);
   const candidates = visibleModels.length ? visibleModels : state.models;
-  const contextValue = `上下文 ${usage?.input ?? (estimate ? `≈${estimate}` : '—')}${model?.context_limit ? ` / ${model.context_limit}` : ''}`;
+  const contextValue = `上下文 ${usage?.last_input ?? (estimate ? `≈${estimate}` : '—')}${model?.context_limit ? ` / ${model.context_limit}` : ''}`;
   const composeOptions = () => ({ mode, online,
     max_tokens: maxTokens ? Number(maxTokens) : null,
     temperature: model?.temperature_supported && temperature ? Number(temperature) : null });
 
   function submit(event) {
     event?.preventDefault();
-    if (draft.trim() && !activeRun && !sending) {
+    if (draft.trim() && (!activeRun || activeRun.can_followup) && !sending) {
       setOpen(null);
       send(composeOptions());
     }
@@ -32,8 +32,8 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
   }
 
   return <form className="composer" onSubmit={submit} aria-label="消息输入">
-    <textarea ref={input} value={draft} aria-label="给 DaysCom 写消息" placeholder="给 DaysCom 写消息…"
-      disabled={!active} maxLength={20000} rows={3} onChange={e => setDraft(e.target.value)} onKeyDown={keyDown} />
+    <textarea ref={input} value={draft} aria-label="给 DaysCom 写消息" placeholder={activeRun?.can_followup ? "随时接着聊，消息会交给当前网页任务…" : "给 DaysCom 写消息…"}
+      disabled={!active} rows={3} onChange={e => setDraft(e.target.value)} onKeyDown={keyDown} />
     <div className="composer-tools">
       <div className="tool-buttons">
         <button type="button" className="toolbar-button" aria-label="添加附件" title="添加附件" onClick={attach}>＋</button>
@@ -62,7 +62,7 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
         <Popup name="parameters" label={<><SlidersHorizontal size={16} /><span className="sr-only">附加参数</span></>}
           open={open} setOpen={setOpen} className="more-popup">
           <span className="popup-title">附加参数</span>
-          <label>输出上限<input value={maxTokens} min="16" max="16000" type="number" placeholder="4096"
+          <label>输出上限<input value={maxTokens} min="1" max={model?.context_limit || 4000000} type="number" placeholder="服务默认"
             onChange={e => setMaxTokens(e.target.value)} /></label>
           {model?.temperature_supported && <label>温度<input value={temperature} step="any" min="0" max="2" type="number"
             placeholder="模型默认" onChange={e => setTemperature(e.target.value)} /></label>}
@@ -84,7 +84,7 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
             {model?.efforts.map(value => <option key={value} value={value}>{effortLabels[value]}</option>)}
           </select></label>
           <span className="popup-title">{contextValue}</span>
-          <label>输出上限<input value={maxTokens} min="16" max="16000" type="number" placeholder="4096"
+          <label>输出上限<input value={maxTokens} min="1" max={model?.context_limit || 4000000} type="number" placeholder="服务默认"
             onChange={e => setMaxTokens(e.target.value)} /></label>
           {model?.temperature_supported && <label>温度<input value={temperature} step="any" min="0" max="2" type="number"
             placeholder="模型默认" onChange={e => setTemperature(e.target.value)} /></label>}
@@ -93,8 +93,9 @@ export default function Composer({ memory, draft, setDraft, input, state, model,
           </select></label>
         </Popup>
       </div>
-      {activeRun ? <IconButton icon={Square} label="停止回复" className="send-button" onClick={stop} /> :
-        <button className="icon-button send-button" type="submit" aria-label="发送消息" title="发送消息"
+      {activeRun && <IconButton icon={Square} label="停止回复" className="send-button" onClick={stop} />}
+      {(!activeRun || activeRun.can_followup) &&
+        <button className="icon-button send-button" type="submit" aria-label={activeRun ? "补充消息" : "发送消息"} title={activeRun ? "补充消息" : "发送消息"}
           disabled={!active || !draft.trim() || sending}><ArrowUp size={21} /></button>}
     </div>
     {active && !configured && <div className="composer-note"><button type="button" onClick={openSettings}>配置模型</button>后即可发送消息。</div>}

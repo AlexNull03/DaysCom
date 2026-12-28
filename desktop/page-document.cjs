@@ -46,13 +46,28 @@ function interact(request) {
   };
   // Keep references inside this isolated document. A replaced link is not the same target.
   if (request.action==='freeze') {
-    const targets=new Map();
+    const targets=new Map(), labels=new Map();
     for (const el of document.querySelectorAll('a[href],button,[role=button]')) {
-      if (visible(el) && safeButton(el)) targets.set(el,frozenTarget(el));
-      if (targets.size>=500) break;
+      if (!visible(el) || !safeButton(el)) continue;
+      targets.set(el,frozenTarget(el));
+      // Compare only public labels occupying the same visible position. Do
+      // not retain URLs, form values or hidden text in the change report.
+      const box=el.getBoundingClientRect();
+      const pos=[box.x+box.width/2,box.y+box.height/2].map(Math.round).join(',');
+      const text=label(el);
+      if (text && !/https?:|www\./i.test(text)) labels.set(pos,labels.has(pos)?null:text.slice(0,80));
     }
-    globalThis.__dayscomShot={id:request.observeId,targets};
-    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY};
+    const last=globalThis.__dayscomShot;
+    const changes=[];
+    if (last && last.id===request.previousId && last.viewport===viewport()) {
+      for (const [pos,after] of labels) {
+        const before=last.labels.get(pos);
+        if (before && after && before!==after) changes.push({before,after});
+      }
+    }
+    globalThis.__dayscomShot={id:request.observeId,targets,labels,viewport:viewport()};
+    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,
+      ...(changes.length?{control_changes:{total:changes.length,items:changes.slice(0,16)}}:{})};
   }
   if (request.action==='hit' || request.action==='activate_link_at') {
     const node=document.elementFromPoint(request.x,request.y);
@@ -68,32 +83,48 @@ function interact(request) {
     }
     return ordinaryLink(el)?'link':'control';
   }
-  const nodes = Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
-    .filter(item => visible(item) && !item.disabled && !sensitiveContext(item) && !sensitive.test(label(item)) && !privateText.test(label(item)))
-    .filter(item=>request.action!=='observe' || !request.value || label(item).toLowerCase().includes(request.value.toLowerCase()))
-    .slice(0,64);
-  const controls = nodes.map((item,index) => {
-    const r=item.getBoundingClientRect();
-    return {target:`${index+1}:${label(item)}`,...(ordinaryLink(item) && !label(item)?{hint:'无文字站内链接，按截图位置核对'}:{}),role:item.getAttribute('role') || item.tagName.toLowerCase(),
-      x:Math.round((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2),
-      y:Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)};
-  });
   if (request.action === 'observe') {
-    // Kept in the isolated world, never on a page-owned DOM node.
+    const pageScope=request.scope==='page';
+    const query=request.value?.trim().toLowerCase() || '';
+    const pageCursor=pageScope && /^(\d{1,7}):(\d{1,9})$/.exec(request.target || '');
+    const controlsCursor=/^controls:(\d{1,9})$/.exec(request.target || '');
+    if (request.target && !pageCursor && !controlsCursor) {
+      return {error:'请原样使用 next_cursor 或 next_controls，首次观察 target 留空。',code:'INVALID_ARGUMENT'};
+    }
+    const offset=Number(controlsCursor?.[1] || 0);
+    const nodes=Array.from(document.querySelectorAll('a[href],button,select,input[type="search"],input[type="text"],textarea,[role="button"],canvas'))
+      .filter(item=>visible(item) && !item.disabled && !sensitiveContext(item) &&
+        !sensitive.test(label(item)) && !privateText.test(label(item)));
+    // Number the full visible set before filtering. A search never silently renumbers targets.
+    const names=new Map();
+    const matches=[];
+    nodes.forEach((item,index)=>{
+      const name=label(item);
+      names.set(name,(names.get(name)||0)+1);
+      if (!query || name.toLowerCase().includes(query)) matches.push({item,index,name});
+    });
+    const selected=matches.slice(offset,offset+128);
+    const controls=selected.map(({item,index,name})=>{
+      const r=item.getBoundingClientRect();
+      return {target:`${index+1}:${name}`,...(ordinaryLink(item) && !name?{hint:'无文字站内链接，按截图位置核对'}:{}),
+        role:item.getAttribute('role') || item.tagName.toLowerCase(),
+        x:Math.round((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2),
+        y:Math.round((Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2)};
+    });
+    const more=offset+controls.length<matches.length;
     viewState?.observer.disconnect();
     const observation = {
-      nodes:new Map(controls.map((item,i)=>[item.target,{node:nodes[i],signature:signature(nodes[i])}])),
+      nodes:new Map(controls.map(({target},i)=>{
+        const {item,name}=selected[i];
+        return [target,{node:item,name,signature:signature(item)}];
+      })),names,
       token:request.observeId, viewport:viewport(), changed:false,
     };
     observation.observer = new MutationObserver(() => { observation.changed=true; });
     observation.observer.observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
     globalThis.__dayscomView=observation;
-    const pageScope=request.scope==='page';
-    const cursor=pageScope && request.target ? /^(\d{1,5}):(\d{1,7})$/.exec(request.target) : null;
-    if (request.target && !cursor) return {error:'请使用本次整页观察返回的段落位置。',code:'INVALID_ARGUMENT'};
-    const start=Number(cursor?.[1] ?? 1), startOffset=Number(cursor?.[2] ?? 0);
-    const budget=pageScope ? 2600 : request.value ? 400 : 1800;
-    const query=pageScope ? request.value.trim().toLowerCase() : '';
+    const start=Number(pageCursor?.[1] ?? 1), startOffset=Number(pageCursor?.[2] ?? 0);
+    const budget=controlsCursor ? 0 : pageScope ? 12000 : query ? 1200 : 4000;
     const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
     const range=document.createRange();
     const onScreen=rect=>rect.width>0 && rect.height>0 && rect.right>0 && rect.bottom>0 &&
@@ -110,8 +141,8 @@ function interact(request) {
       const middle=(first+last)>>1;
       return visibleText(node,first,middle)+visibleText(node,middle,last);
     }
-    let text='', examined=0, nextCursor=null;
-    while (walker.nextNode() && ++examined<=15000) {
+    let text='', examined=0, nextCursor=null, textLimited=false;
+    while (budget && walker.nextNode() && ++examined<=100000) {
       if (examined<start) continue;
       const node=walker.currentNode, el=node.parentElement;
       if (!el || !node.data.trim() || el.closest('script,style,form,input,textarea,select,[contenteditable]') ||
@@ -122,6 +153,7 @@ function interact(request) {
       const room=budget-text.length-(text?1:0);
       if (room>0) text+=(text?'\n':'')+part.slice(offset,offset+room);
       if (room<=0 || part.length-offset>room) {
+        textLimited=true;
         if (pageScope) nextCursor=`${examined}:${offset+Math.max(0,room)}`;
         break;
       }
@@ -150,16 +182,34 @@ function interact(request) {
     });
     const maxScrollY=Math.max(0,(document.scrollingElement || document.documentElement).scrollHeight-innerHeight);
     return { title: privateText.test(document.title)?'':document.title.slice(0,160), text, controls, player, headings,surfaces,
-      scope:pageScope?'page':'viewport', next_cursor:nextCursor, scan_limited:examined>15000,
+      scope:pageScope?'page':'viewport',next_cursor:nextCursor,scan_limited:examined>100000 || probes>800,
+      text_limited:textLimited,controls_total:matches.length,controls_limited:more,
+      ...(query?{controls_filtered:true}:{}),
+      next_controls:more?`controls:${offset+controls.length}`:null,
       playerStatus:player?'available':ambiguous?'ambiguous':'unavailable',
       viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY,maxScrollY,
         at_top:scrollY<=0,at_bottom:scrollY>=maxScrollY-1} };
   }
   const observation=globalThis.__dayscomView;
-  const entry=observation?.token===request.observeId?observation.nodes.get(request.target):null;
+  // A toolbar resize need not invalidate a live element. The current bounds,
+  // identity and hit point are checked again immediately before input.
+  if (!observation || observation.token!==request.observeId) {
+    return {error:'页面或观察标识已变化，请重新 observe。',code:'STALE_TARGET'};
+  }
+  let entry=observation.nodes.get(request.target);
+  if (!entry) {
+    if (!request.target || /^\d+$/.test(request.target)) {
+      return {error:'请复制控件的完整 target，不能只填序号。',code:'TARGET_FORMAT'};
+    }
+    if (observation.names.get(request.target)>1) {
+      return {error:'多个控件同名，请使用完整 target。',code:'TARGET_AMBIGUOUS'};
+    }
+    entry=[...observation.nodes.values()].find(row=>row.name===request.target);
+    if (!entry) return {error:'本次观察没有该目标，请按名称筛选或继续读取控件。',code:'TARGET_NOT_FOUND'};
+  }
   const element=entry?.node;
   if (!element?.isConnected || entry.signature!==signature(element) || !visible(element) || element.disabled ||
-      (label(element)!==request.target.slice(request.target.indexOf(':')+1)) ||
+      (label(element)!==entry.name) ||
       (!label(element) && !ordinaryLink(element) && !(request.action==='click_at' && element.matches('canvas')))) return { error: '目标已变化，请重新查看页面。' };
   // Never invoke forms or actions on pages with visible credential fields.
   if ([...document.querySelectorAll(privateField)].some(visible) ||
@@ -184,7 +234,7 @@ function interact(request) {
     const x=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
     const y=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
     if (!element.contains(document.elementFromPoint(x,y))) {
-      return {error:'目标被遮挡或已移动，请重新观察。'};
+      return {error:'目标被遮挡或已移动，请重新观察。',code:'TARGET_OBSCURED'};
     }
     if (request.action==='activate_link') {
       if (!ordinaryLink(element)) return {error:'链接已经变化。'};

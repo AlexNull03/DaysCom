@@ -1,4 +1,4 @@
-"""Run small, typed browser action batches against the active Electron target."""
+"""Run typed browser action batches against the active Electron target."""
 import asyncio
 import json
 import os
@@ -27,14 +27,16 @@ KEY_NAMES = {key.lower():key for key in NAMED_KEYS}
 KEY_NAMES.update(left="ArrowLeft",right="ArrowRight",up="ArrowUp",down="ArrowDown",esc="Escape")
 CORRECTIONS = {
     "shape":"每步只传 action、target 和 value，均为字符串。无内容的字段填空字符串。",
-    "scroll":"target 留空，value 填 up、down 或 1–1800 像素。向上用负数，例如 -400。",
+    "scroll":"target 留空，value 填 up、down 或 1–99999999 像素。向上用负数，例如 -400。",
     "key":"target 填单个英文字母、数字或 " + "、".join(NAMED_KEYS)+"。短按时 value 留空。",
-    "hold":"value 留空表示短按，也可填 0–1000 毫秒，例如 80。",
-    "wait":"value 填 1–45 的整数秒数。wait_text 的 target 填要等的文字。",
+    "hold":"value 留空表示短按，也可填 0–60000 毫秒，例如 80。",
+    "wait":"value 填 1–86400 的整数秒数。wait_text 的 target 填要等的文字。",
     "open":"value 填网址或搜索词。",
     "target":"target 不能为空。控件用本次观察的编号，切换或关闭标签用 tabs 返回的编号。",
     "point":"target 填本次直读的 vision.id，value 填送达图像中的像素坐标，例如 320,240。",
-    "control":"重新 observe，使用这次返回的唯一控件编号。不要重发此前已完成的步骤。",
+    "control":"使用最近 browser_task 观察中 [数字] 的数字或唯一全名。输入后先 observe 再选下一目标。不要重发此前已完成的步骤。",
+    "settle":"settle_ms 填等待页面更新的毫秒数，0–60000，例如 350。",
+    "point_once":"一批只能有一个 point，整批尚未执行。请改用 browser_act_view 发送一次 visual_click，核对返回的新图后再用新 vision.id。",
 }
 
 
@@ -50,19 +52,24 @@ def scroll_value(value, index=1):
     value=value.strip().lower()
     if value in ("up","down"):
         return value
-    if re.fullmatch(r"[+-]?[0-9]{1,4}",value) and 1<=abs(int(value))<=1800:
+    value=value.removesuffix("px").strip()
+    if re.fullmatch(r"[+-]?[0-9]{1,8}",value) and int(value)!=0:
         return str(int(value))
     raise BrowserArgumentError(index,"value","scroll")
 
 
 def validated_step(raw, index):
-    if (not isinstance(raw,dict) or raw.keys()!={"action","target","value"} or
-        any(not isinstance(value,str) for value in raw.values()) or
-        raw["action"] not in ACTIONS or len(raw["target"])>120 or
-        len(raw["value"])>(4096 if raw["action"]=="open" else 500)):
+    if (not isinstance(raw,dict) or not raw.keys()<={"action","target","value"} or
+            raw.get("action") not in ACTIONS):
         raise BrowserArgumentError(index,"steps","shape")
-    step=raw.copy()
+    step={"target":"","value":"",**raw}
+    if step["action"] in ("scroll","key","wait_text","wait_input") and type(step["value"]) is int:
+        step["value"]=str(step["value"])
+    if (any(not isinstance(value,str) for value in step.values()) or
+            len(step["target"])>4096 or len(step["value"])>100_000):
+        raise BrowserArgumentError(index,"steps","shape")
     action,target,value=step["action"],step["target"].strip(),step["value"]
+    step["target"]=target
     if action=="scroll":
         if target:
             raise BrowserArgumentError(index,"target","scroll")
@@ -71,12 +78,12 @@ def validated_step(raw, index):
         if not re.fullmatch("[a-zA-Z0-9]",target) and target.lower() not in KEY_NAMES:
             raise BrowserArgumentError(index,"target","key")
         step["target"]=KEY_NAMES.get(target.lower(),target)
-        if value and (not re.fullmatch("[0-9]{1,4}",value) or int(value)>1000):
+        if value and (not re.fullmatch("[0-9]{1,5}",value) or int(value)>60000):
             raise BrowserArgumentError(index,"value","hold")
     elif action in ("wait_input","wait_text"):
         if action=="wait_text" and not target:
             raise BrowserArgumentError(index,"target","wait")
-        if not re.fullmatch(r"[1-9]|[1-3][0-9]|4[0-5]",value):
+        if not re.fullmatch(r"[1-9][0-9]{0,4}",value) or int(value)>86400:
             raise BrowserArgumentError(index,"value","wait")
     elif action=="open" and not value.strip():
         raise BrowserArgumentError(index,"value","open")
@@ -95,9 +102,15 @@ class BrowserTasks:
 
     async def run(self, context, args, trace):
         steps, goal = args["steps"], args["goal"].strip()
-        if not goal or len(goal)>500 or not 1<=len(steps)<=8:
-            raise Failure("INVALID_ARGUMENT","请说明网页操作目标，并提供 1 到 8 个步骤。",retryable=True,stage="browser.arguments")
+        if not goal or not steps:
+            raise Failure("INVALID_ARGUMENT","请填写 goal，并在 steps 中提供至少一个步骤。",retryable=True,stage="browser.arguments")
         steps=[validated_step(step,i) for i,step in enumerate(steps,1)]
+        has_point=False
+        for i,step in enumerate(steps,1):
+            if step["action"]=="point":
+                if has_point:
+                    raise BrowserArgumentError(i,"target","point_once")
+                has_point=True
         if not context.web or not context.web.get("chrome"):
             raise Failure("CONTEXT_REQUIRED","请挂载网页会话并开启 Browser Use。")
         if context.run_id in self.in_use:
@@ -124,6 +137,8 @@ class BrowserTasks:
                 process=await self.start_worker(runtime_home.name)
             for index,step in enumerate(steps,1):
                 try:
+                    if context.followups and context.followups.pending.is_set():
+                        raise Failure("FOLLOWUP_PENDING","收到用户补充，后续步骤尚未发出。先核对新消息。")
                     item=await self.step(context,process,step)
                 except Failure as error:
                     if error.code=="INVALID_ARGUMENT" and step["action"] in ("click","type"):
@@ -131,7 +146,9 @@ class BrowserTasks:
                     if not output:
                         raise error
                     return {"steps":output,"state":"interrupted","reason":error.code,"failed_step":index,
-                            "detail":str(error),"recovery":"保留已执行的步骤。先核对当前状态，不要重放整组。"}
+                            "field":getattr(error,"field",None),"rule":getattr(error,"rule",None),
+                            "sent_inputs":sum(bool(r.get("sent")) for r in output),
+                            "detail":str(error),"recovery":f"第 {index} 步未完成，保留前 {index-1} 步。先重新观察或 browser_view 核对新图，禁止重发已派发的动作。"+str(error)}
                 output.append(item)
             return {"steps":output,"state":"completed"}
         finally:
@@ -165,7 +182,7 @@ class BrowserTasks:
             creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0,
         )
         try:
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(60):
                 if (await receive(process)).get("ready") is not True:
                     raise Failure("BROWSER_ENGINE_UNAVAILABLE","无法启动开源 Browser Use 运行组件。")
             return process
@@ -231,7 +248,9 @@ class BrowserTasks:
             previous=self.observations.get(context.run_id)
             if not previous or previous[0]!=(page["sequence"],page.get("input_sequence")):
                 raise Failure("STALE_TARGET","请先观察当前页，再定位控件。")
-            targets=[identifier for identifier,name in previous[1] if target==identifier or target and target==name]
+            if re.fullmatch(r"\[\d+\]",target):
+                target=target[1:-1]
+            targets=[node_id for node_id,name in previous[1] if target==node_id or target and target==name]
             if len(targets)!=1:
                 raise Failure("INVALID_ARGUMENT","请提供当前观察中唯一的控件编号或完整名称。")
             node=int(targets[0])
@@ -243,16 +262,19 @@ class BrowserTasks:
                 self.observations.pop(context.run_id,None)
                 raise Failure("STALE_TARGET","结构观察期间活动网页发生变化。")
             return {"action":action,"observed":True,"page":page,"structure":text,
+                    "structure_limited":"lines cut here" in text,
+                    "guidance":"click/type 用本次 [数字] 的编号或唯一全名，输入后重新 observe。结构不全可用 browser_action 按名称筛选，画面判断用 browser_view。",
                     **{key:view[key] for key in ("headings","player","playerStatus","viewport","surfaces") if key in view}}
         self.observations.pop(context.run_id,None)
-        return {"action":action,"sent":True,"detail":text,"page":page}
+        return {"action":action,"sent":True,"verified":False,"detail":text,"page":page,
+                "guidance":"输入已发，先核对页面。下一次 click/type 需要新的 observe。"}
 
     async def worker_call(self, context, process, page, request):
         await send(process,request)
         failed=None
         sent=False
         try:
-            async with asyncio.timeout(22):
+            async with asyncio.timeout(180):
                 while True:
                     message=await receive(process)
                     if "cdp" not in message:

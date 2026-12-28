@@ -44,6 +44,34 @@ test('local waits are event driven and clean up after receipt, timeout or cancel
   assert.equal(session.events.listenerCount('change'),0);
 });
 
+test('successive player events wake old frames, are coalesced and do not consume the next turn',async()=>{
+  const {session,browser,current,control}=fixture();
+  const emit=()=>session.input(browser.view.webContents,{type:'mouseUp',button:'left'});
+  const page=()=>({tab_id:'tab-1',sequence:4,input_sequence:session.humanInput});
+  session.dispatching=true;
+  emit();
+  session.dispatching=false;
+  assert.equal(session.humanInput,0);
+  for(let i=0;i<4;i++){
+    const changed=session.watchInput(current,page());
+    emit();
+    assert.equal((await changed).event,'user_input');
+  }
+  const quiet=session.quiet(current,page());
+  emit();
+  assert.equal((await quiet).event,'settled');
+  assert.equal(session.humanInput,5);
+  const abort=new AbortController();
+  const watching=session.watchInput(current,page(),abort.signal);
+  abort.abort();
+  await assert.rejects(watching,{code:'CANCELLED'});
+  const pause=session.watchInput(current,page());
+  control.state='paused';
+  session.invalidate();
+  await assert.rejects(pause,{code:'BROWSER_PAUSED'});
+  assert.equal(session.events.listenerCount('change'),0);
+});
+
 test('opaque masks replace pixels and reject out-of-bounds rectangles',()=>{
   const original=Buffer.alloc(4*4*4,200);
   const copy=maskBitmap(Buffer.from(original),4,4,[[1,1,2,1]]);

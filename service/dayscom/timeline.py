@@ -19,10 +19,10 @@ class Timeline:
         last = self.blocks[-1] if self.blocks else None
         if kind in ("text", "summary") and last and last["kind"] == kind and last.get("key") == key:
             last["text"] += text
-        elif len(self.blocks) < 160 or kind == "text":
+        elif len(self.blocks) < 160 or kind in ("text","followup"):
             self.blocks.append({"kind": kind, "text": text, "name": name, "key": key, **extra})
         elif kind in ("tool","diagnostic","evidence"):
-            index=next((i for i,b in enumerate(self.blocks) if b["kind"] in ("tool","diagnostic") and b.get("status")!="running"),None)
+            index=next((i for i,b in enumerate(self.blocks) if b["kind"] in ("tool","diagnostic","evidence") and b.get("status")!="running"),None)
             if index is None:
                 return None
             old=self.blocks.pop(index)

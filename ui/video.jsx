@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { unwrap } from './api';
 import { ErrorNotice, IconButton, Modal } from './controls';
-import { MessageBody } from './message-body';
+import FloatingTranscript from './floating-transcript';
 import { PermissionSelect } from './permission';
 import { RecentMedia } from './recent-media';
 
@@ -240,18 +240,14 @@ function boundPosition(x, y, width, height, area) {
   return [snap(x, maxX), snap(y, maxY)];
 }
 
-export function VideoChat({ scene = '视频', name, rows, draft, update, submit, run, stop, close, main, online, setOnline,mode,setMode }) {
+export function VideoChat({ scene = '视频', name, rows, before, onEarlier, draft, update, submit, run, stop, close, main, online, setOnline,mode,setMode }) {
   const [small, setSmall] = useState(false);
   const [point, setPoint] = useState(null);
   const panel = useRef(null);
   const drag = useRef(null);
   const final = rows.at(-1)?.role === 'assistant' ? rows.at(-1).body : null;
   const [edit,setEdit]=useState(false), [size,setSize]=useState(null);
-  const scroll = useRef(null);
-
-  useEffect(() => {
-    if (scroll.current && !small) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [rows, small]);
+  const transcript = useRef(null);
 
   useEffect(() => {
     const element = panel.current;
@@ -308,20 +304,17 @@ export function VideoChat({ scene = '视频', name, rows, draft, update, submit,
       <IconButton icon={Minus} label={`最小化${scene}对话`} onClick={() => { setSmall(true); setPoint(null); setEdit(false); }} />
       <IconButton icon={X} label={`关闭${scene}对话`} onClick={close} />
     </header>}
-    {!small && <div className="video-chat-rows" ref={scroll}>
-      {!rows.length && <p className="muted">{scene === '视频' ? '可以问 DaysCom 当前播放时间。' : '发送问题以开始对话。'}</p>}
-      {rows.map(row => <div key={row.id} className="video-chat-row">
-        <strong>{row.role === 'user' ? '你' : 'DaysCom'}</strong>
-        <MessageBody row={row} />
-        {!row.body && <p>{row.status === 'streaming' ? '正在回复…' : row.error?.message || ''}</p>}
-      </div>)}
-    </div>}
-    <form className="video-chat-input" onSubmit={e => { e.preventDefault(); if (draft.trim() && !run) submit(); }}>
+    <FloatingTranscript ref={transcript} scene={scene} rows={rows} before={before} onEarlier={onEarlier}
+      collapsed={small} empty={scene === '视频' ? '可以问 DaysCom 当前播放时间。' : '发送问题以开始对话。'} />
+    <form className="video-chat-input" onSubmit={e => {
+      e.preventDefault();
+      if (draft.trim() && !run) { transcript.current.latest(); submit(); }
+    }}>
       {small && <IconButton icon={ArrowDownRight} label={`展开${scene}对话`} onClick={() => setSmall(false)} />}
       {small && <><PermissionSelect value={mode} change={setMode}/><IconButton icon={ArrowUpRight} label="回到主聊天" onClick={main}/></>}
       {setOnline && <IconButton icon={Globe2} label="联网搜索" aria-pressed={online} onClick={() => setOnline(!online)} />}
       {small && final && !draft && !edit ? <button className="reply-preview" type="button" aria-label={`展开${scene}回复`} onClick={() => setSmall(false)}>{final}</button> :
-        <input value={draft} onFocus={()=>setEdit(true)} onChange={e => update(e.target.value)} aria-label={`${scene}对话消息`} placeholder="给 DaysCom 写消息…" maxLength="20000"
+        <input value={draft} onFocus={()=>setEdit(true)} onChange={e => update(e.target.value)} aria-label={`${scene}对话消息`} placeholder="给 DaysCom 写消息…"
           onKeyDown={e => { if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) e.preventDefault(); }} />}
       {run ? <button type="button" className="button button--small" onClick={stop}>停止</button> :
         <button className="icon-button" aria-label={`发送${scene}消息`} disabled={!draft.trim()}><ArrowUp size={17} /></button>}

@@ -203,8 +203,6 @@ class Exchange:
         try:
             with self.storage.db as db:
                 if data['kind']=='conversations':
-                    if len(data['conversations'])+self.storage.one('SELECT count(*) AS n FROM conversation')['n']>2000:
-                        raise Failure('RESOURCE_LIMIT','导入后会话总数超过 2000。')
                     for conv in data['conversations']:
                         cid=identifier()
                         title=validate_text(conv['title'],'会话标题',120)
@@ -213,7 +211,7 @@ class Exchange:
                         for i,msg in enumerate(conv['messages'],1):
                             if msg['role'] not in ('user','assistant') or msg['status'] not in ('completed','failed','cancelled','interrupted'):
                                 raise ValueError()
-                            body=validate_text(msg['body'],'消息',65000,True)
+                            body=validate_text(msg['body'],'消息',LIMIT,True)
                             stamp=datetime.fromisoformat(msg['created']).isoformat()
                             db.execute('INSERT INTO message VALUES(?,?,?,?,?,?,?)',(identifier(),cid,i,msg['role'],body,msg['status'],stamp))
                 else:

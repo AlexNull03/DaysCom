@@ -99,7 +99,7 @@ def model_code(endpoint, code):
     return code
 
 
-def client_for(provider):
+def client_for(provider, idle_seconds=300):
     token = vault_read(provider["credential_id"])
     if not token:
         raise Failure("CONFIG_REQUIRED", "请在配置中为该供应商保存 API Key。")
@@ -107,7 +107,7 @@ def client_for(provider):
         base_url=provider["base_url"],
         api_key=token,
         max_retries=0,
-        timeout=httpx.Timeout(65, connect=12),
+        timeout=httpx.Timeout(idle_seconds, connect=30),
         http_client=httpx.AsyncClient(follow_redirects=False, trust_env=False),
     )
 

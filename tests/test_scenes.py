@@ -7,12 +7,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 import httpx2
 from openai import AsyncOpenAI
-from agents import Agent, RunConfig, Runner
+from agents import Agent, OpenAIChatCompletionsModel, OpenAIResponsesModel, RunConfig, Runner
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from dayscom.application import Application
 from dayscom.browser_evidence import BrowserEvidence, browser_history
-from dayscom.browser_vision import BrowserResponsesModel, BrowserVision, Frame, vision_sample
+from dayscom.browser_vision import BrowserChatModel, BrowserResponsesModel, BrowserVision, Frame, vision_sample
 from dayscom.pdf_slice import slice_pages
 from dayscom.timeline import Timeline
 from dayscom.tools import DEFINITIONS, ToolContext, page_selection, build_tools, DELEGATES
@@ -46,13 +46,16 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         evidence.record("browser", {"action":"canvas_click"}, "OK", {"hit":"canvas"})
         self.assertIn("无法确认结果", evidence.answer("我点进去了"))
 
-    def test_browser_stops_duplicate_observations_and_keeps_partial_progress(self):
+    def test_browser_guides_duplicate_observations_and_keeps_partial_progress(self):
         evidence=BrowserEvidence("核查网页","free")
         selection={"action":"observe","target":"","value":""}
         evidence.record("browser",selection,"OK",{"tab_id":"tab","title":"页面"})
         for _ in range(3):
-            evidence.record("browser",selection,"OK",{"reused":True})
-        self.assertIn("已停止重复操作",evidence.answer("继续读取"))
+            response={"reused":True}
+            evidence.record("browser",selection,"OK",response)
+            self.assertIn("换关键词",response["guidance"])
+        self.assertFalse(evidence.reply_only)
+        self.assertEqual(evidence.answer("继续读取"),"继续读取")
         evidence=BrowserEvidence("点击入口","free")
         evidence.record("browser",{"action":"click"},"OK")
         self.assertIn("已发出的网页操作保留",evidence.interrupted("本轮已停止"))
@@ -103,11 +106,10 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(two["analysis_ms"],0)
             self.assertTrue(two["reused"])
             await self.app.tools.analyze_browser_image(context,media,"pixels","标题是什么")
-            with self.assertRaises(Failure) as error:
-                await self.app.tools.analyze_browser_image(context,media,"pixels","背景是什么")
-            self.assertEqual(error.exception.code,"IMAGE_UNCHANGED")
+            for n in range(6):
+                await self.app.tools.analyze_browser_image(context,media,"pixels",f"细节{n}")
             await self.app.tools.analyze_browser_image(context,media,"changed-pixels","背景是什么")
-            self.assertEqual(analyze.await_count,3)
+            self.assertEqual(analyze.await_count,9)
 
     async def test_specialist_timeout_retains_frame_and_refuses_replaying_browser_input(self):
         evidence=BrowserEvidence("陪我玩","free")
@@ -133,7 +135,7 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["data"]["vision_route"],"specialist_timeout")
             self.assertNotIn("vision",result["data"])
             self.assertEqual(evidence.reply_only,"VISION_TIMEOUT")
-            self.assertIn("先前的网页输入已发送",evidence.recovery_summary())
+            self.assertIn("已发送 1 次网页输入",evidence.recovery_summary())
             self.assertTrue(any(block["kind"]=="evidence" for block in context.timeline.blocks))
             host.assert_awaited_once()
             replay=await tools.invoke(context,action,{"action":"visual_click","target":"old","value":"40,40"})
@@ -220,6 +222,109 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         observe.assert_awaited_once_with(context,"browser",{"action":"observe","target":"","value":""})
         self.assertFalse(request.call_args.args[0].tools)
 
+    async def test_mounted_image_deadline_only_applies_to_images_and_respects_stop(self):
+        for adapter, base in ((BrowserChatModel, OpenAIChatCompletionsModel),
+                              (BrowserResponsesModel, OpenAIResponsesModel)):
+            with self.subTest(adapter=adapter.__name__):
+                remote=adapter("fixture",None)
+                evidence=BrowserEvidence("看网页","free")
+                vision=remote.browser_vision=BrowserVision(self.app.tools,evidence)
+                waiting=asyncio.Event()
+
+                async def stream(_):
+                    if vision.in_flight:
+                        waiting.set()
+                        await asyncio.Future()
+                    yield SimpleNamespace(type="response.completed")
+
+                async def consume():
+                    return [event.type async for event in remote.stream_response()]
+
+                with (patch.object(base,"stream_response",stream),
+                      patch("dayscom.browser_vision.asyncio.timeout",wraps=asyncio.timeout) as deadline,
+                      patch.object(vision,"record") as record):
+                    self.assertEqual(await consume(),["response.completed"])
+                    deadline.assert_not_called()
+                    vision.in_flight=(Frame("",{},None,(1,1),{"preview":True},("sample",)),None)
+                    pending=asyncio.create_task(consume())
+                    await asyncio.wait_for(waiting.wait(),1)
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                    deadline.assert_called_once_with(300)
+                    self.assertIsNone(vision.in_flight)
+                    self.assertFalse(evidence.reply_only)
+                    record.assert_not_called()
+
+    async def test_cancel_pending_read_on_input_for_both_adapters_and_keep_context(self):
+        from contextvars import ContextVar
+        for adapter,base in ((BrowserChatModel,OpenAIChatCompletionsModel),
+                             (BrowserResponsesModel,OpenAIResponsesModel)):
+            for cause in ("user_input","message","BROWSER_PAUSED","finished","stop"):
+                with self.subTest(adapter=adapter.__name__,cause=cause):
+                    ev=BrowserEvidence("一起玩","free",dispatched=True,sent_inputs=1)
+                    remote=adapter("fixture",None)
+                    vision=remote.browser_vision=BrowserVision(self.app.tools,ev)
+                    page={"tab_id":"t","sequence":4,"document_id":"same","input_sequence":1}
+                    frame=Frame("",page,None,(40,30),{"preview":True},("a",))
+                    ctx=ToolContext(self.app,"read","free",False,{},None,"test",self.app.epoch,web={"read":True})
+                    vision.in_flight=(frame,ctx)
+                    vision.refreshing=True
+                    started=asyncio.Event()
+                    closed=asyncio.Event()
+                    watching=asyncio.Event()
+                    token=ContextVar("span")
+                    async def stream(_):
+                        span=token.set("image")
+                        try:
+                            yield SimpleNamespace(type="response.output_item.added")
+                            started.set()
+                            if cause!="finished":
+                                await asyncio.Future()
+                            yield SimpleNamespace(type="response.completed")
+                        finally:
+                            token.reset(span)
+                            closed.set()
+                    async def watch(*args):
+                        try:
+                            await started.wait()
+                            if cause=="BROWSER_PAUSED":
+                                raise Failure("BROWSER_PAUSED","已暂停")
+                            if cause in ("stop","finished"):
+                                await asyncio.Future()
+                            return {"event":cause}
+                        finally:
+                            watching.set()
+                    async def consume():
+                        return [x.type async for x in remote.stream_response()]
+                    with (patch.object(base,"stream_response",stream),
+                          patch.object(self.app.tools,"browser_rpc",side_effect=watch),
+                          patch.object(self.app.tools,"browser_checkpoint",new_callable=AsyncMock) as check,
+                          patch.object(vision,"record") as record):
+                        task=asyncio.create_task(consume())
+                        await asyncio.wait_for(started.wait(),2)
+                        if cause=="stop":
+                            task.cancel()
+                            with self.assertRaises(asyncio.CancelledError):
+                                await task
+                            record.assert_not_called()
+                        elif cause=="finished":
+                            self.assertEqual((await task)[-1],"response.completed")
+                            check.assert_awaited_once()
+                        else:
+                            with self.assertRaises(Failure) as err:
+                                await asyncio.wait_for(task,2)
+                            check.assert_not_awaited()
+                            if cause=="BROWSER_PAUSED":
+                                self.assertEqual(err.exception.code,cause)
+                                self.assertIsNone(vision.stale_page)
+                            else:
+                                self.assertEqual(vision.stale_page,page)
+                                self.assertEqual(record.call_args.args[2],"superseded")
+                        self.assertTrue(closed.is_set() and watching.is_set())
+                        self.assertIsNone(vision.in_flight)
+                        self.assertEqual(ev.sent_inputs,1)
+
     async def test_responses_request_carries_one_ephemeral_browser_image_and_tool_result(self):
         path=self.root/"large.png"
         Image.new("RGB",(1920,1080),"blue").save(path)
@@ -279,19 +384,32 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
         picked=self.root/'picked.pdf'
         slice_pages(source,picked,-1,-1,page_selection('3,1-2,3',3))
         self.assertEqual([p.mediabox.width for p in PdfReader(picked).pages],[320,300,310])
+        many=PdfWriter()
+        for i in range(300):
+            many.add_blank_page(width=300+i,height=400)
+        source_many=self.root/'many.pdf'
+        many.write(source_many)
+        sliced=self.root/'long-selection.pdf'
+        slice_pages(source_many,sliced,-1,-1,page_selection('300,1-299',300))
+        pages=PdfReader(sliced).pages
+        self.assertEqual((len(pages),pages[0].mediabox.width,pages[-1].mediabox.width),(300,599,598))
         with self.assertRaises(Failure):
-            page_selection('1-300',300)
+            page_selection('1-301',300)
 
     def test_broken_text_and_settings_limits(self):
         for value in ('','a\ufffd\ufffd','(cid:15)(cid:89)','\ue121\ue122'):
             self.assertTrue(suspect_text(value))
         self.assertFalse(suspect_text('决策树：分类规则 abc 概率 32%。'))
-        self.assertEqual(self.app.advanced(),{'browser_turns':2000})
+        self.assertEqual(self.app.advanced(),{'browser_turns':2000,'model_idle_seconds':300})
         self.app.storage.pref("browser.max_turns","12")
-        self.assertEqual(self.app.advanced(),{'browser_turns':12})
+        self.assertEqual(self.app.advanced(),{'browser_turns':12,'model_idle_seconds':300})
         self.app.advanced_save({'browser_turns':2000})
-        self.assertEqual(self.app.advanced(),{'browser_turns':2000})
-        for value in (2001, 7, True, '14'):
+        self.assertEqual(self.app.advanced(),{'browser_turns':2000,'model_idle_seconds':300})
+        for value in (0,1,2001,100000):
+            saved=self.app.advanced_save({'browser_turns':value,'model_idle_seconds':0})
+            self.assertEqual(saved,{'browser_turns':value,'model_idle_seconds':0})
+        self.assertEqual(self.app.advanced_save({'browser_turns':8})['model_idle_seconds'],0)
+        for value in (-1,10**9, True, '14'):
             with self.assertRaises(Failure):
                 self.app.advanced_save({'browser_turns':value})
 
@@ -460,5 +578,14 @@ class SceneTest(unittest.IsolatedAsyncioTestCase):
             await waiting
         self.assertEqual(error.exception.code,"STALE_TARGET")
         self.assertEqual(app.scene_waits.pending,{})
+        for i in range(5):
+            result=await app.tools.scene_wait(context,{"kind":"video_position","seconds":3600,"value":0},"more")
+            self.assertEqual(result["status"],"ready")
+        waiting=asyncio.create_task(app.tools.scene_wait(context,{"kind":"video_position","seconds":3600,"value":5000},"long"))
+        await asyncio.sleep(0)
         with self.assertRaises(Failure):
-            await app.tools.scene_wait(context,{"kind":"reader_page","seconds":5,"value":0},"limit")
+            await app.tools.scene_wait(context,{"kind":"video_position","seconds":10,"value":5},"duplicate")
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        self.assertEqual(app.scene_waits.pending,{})

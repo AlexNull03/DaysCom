@@ -143,13 +143,8 @@ class BrowserFramework {
         throw failure('BROWSER_DRIVER_ERROR','Chrome 未返回该网页目标。请重新观察。');
       }
       guard();
-      if (driver.method.startsWith('Accessibility.')) {
-        if (Buffer.byteLength(JSON.stringify(payload))>720*1024) {
-          throw failure('RESOURCE_LIMIT','网页结构过大，请先读取当前界面或局部截图。');
-        }
-      }
-      if (Buffer.byteLength(JSON.stringify(payload))>850*1024) {
-        throw failure('RESOURCE_LIMIT','网页返回内容过大。');
+      if (Buffer.byteLength(JSON.stringify(payload))>16*1024*1024) {
+        throw failure('BROWSER_DATA_LIMIT','网页结构或驱动返回超过 16 MiB，请用 browser_action 查询可见控件或直接看图。');
       }
       return {payload};
     }
@@ -174,8 +169,8 @@ class BrowserFramework {
     }
     if (command==='scroll') {
       if (!['up','down'].includes(driver.pixels) && !(Number.isInteger(driver.pixels) &&
-          Math.abs(driver.pixels)>=1 && Math.abs(driver.pixels)<=1800)) {
-        throw failure('INVALID_ARGUMENT','滚动请用 up、down 或正负 1–1800 像素。');
+          Math.abs(driver.pixels)>=1 && Math.abs(driver.pixels)<=99999999)) {
+        throw failure('INVALID_ARGUMENT','滚动请用 up、down 或正负 1–99999999 像素。');
       }
       const {x,y,pixels}=await evaluate(wc,scrollDocument,'wheel',driver.pixels);
       await this.input(link,'Input.dispatchMouseEvent',{x,y,type:'mouseWheel',deltaX:0,deltaY:pixels},inputGuard);

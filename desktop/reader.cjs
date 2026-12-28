@@ -68,7 +68,7 @@ function exportPdf(python, cwd, args, layer, moduleName = 'dayscom.pdf_export') 
       cwd, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env,
     });
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, 45000);
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, 180000);
     child.stdin.on('error', () => {});
     child.once('error', () => {
       clearTimeout(timer);
@@ -164,7 +164,7 @@ class Reader {
   }
 
   pageRange(source, destination, start, end, selected) {
-    return exportPdf(this.python,this.serviceDir,[source,destination,String(start),String(end),...(selected?[selected.join(',')]:[])],null,'dayscom.pdf_slice');
+    return exportPdf(this.python,this.serviceDir,[source,destination,String(start),String(end)],selected || null,'dayscom.pdf_slice');
   }
 
   annotated(item, destination) {

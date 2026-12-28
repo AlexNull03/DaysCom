@@ -5,10 +5,10 @@ from .browser_tasks import ACTIONS, CORRECTIONS, KEY_NAMES
 from .tool_diagnostics import hint
 
 ARG_ENUMS={"action","format","source","kind","service"}
-ARG_VALUES={"seconds","start","end","start_ms","end_ms","marks","overwrite","pages","cursor","day","zone"}
-OUT_VALUES={"reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source","capture_ms","analysis_ms",
+ARG_VALUES={"seconds","start","end","start_ms","end_ms","marks","overwrite","settle_ms","wait_for_user","pages","cursor","day","zone"}
+OUT_VALUES={"wait_status","reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source","capture_ms","analysis_ms",
             "hit","frame","requests","tokens","model_response_ms","observation_id","sequence","playerStatus","warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height",
-            "vision_route","prepare_ms","model_ms","sample_width","sample_height","original_width","original_height","image_requests"}
+            "vision_route","prepare_ms","model_ms","sample_width","sample_height","original_width","original_height","image_requests","unchanged","controls_total","controls_limited","controls_filtered","sent_inputs","structure_limited","sent","observation_failed","truncated","next_cursor"}
 MOTION_KEYS={"scrolled","direction","before","after","delta","at_top","at_bottom","sent"}
 ERROR_KEYS={"code","stage","retryable","step","field"}
 
@@ -16,6 +16,8 @@ ERROR_KEYS={"code","stage","retryable","step","field"}
 def tool_detail(projected):
     error=projected.get("error") or {}
     data=projected.get("data") or {}
+    if data.get("sent") and data.get("observation_failed"):
+        return "输入已发，后续观察失败。只需重新观察，不要重发输入。"+hint(error.get("code"))
     if error.get("advice"):
         return error["advice"]
     if data.get("state")=="interrupted":
@@ -56,7 +58,7 @@ def public_args(name, raw):
     data=parse(raw)
     if name=="browser_task" and isinstance(data.get("steps"),list):
         steps=[]
-        for step in data["steps"][:8]:
+        for step in data["steps"]:
             if not isinstance(step,dict):
                 continue
             action=step.get("action")
@@ -74,7 +76,7 @@ def public_args(name, raw):
             out[key]=value
         elif key in ARG_VALUES:
             out[key]=scalar(value)
-        elif key=="value" and data.get("action")=="scroll" and isinstance(value,str) and re.fullmatch(r"up|down|[+-]?[0-9]{1,4}",value):
+        elif key=="value" and data.get("action")=="scroll" and isinstance(value,str) and re.fullmatch(r"up|down|[+-]?[0-9]{1,8}",value):
             out[key]=value
         elif key=="value" and data.get("action") in ("canvas_click","visual_click","click_at") and isinstance(value,str) and re.fullmatch(r"\d{1,5},\d{1,5}",value):
             out["value"]=value
@@ -88,20 +90,20 @@ def public_output(name, raw):
         return {"note":"委派返回正文或非结构化结果，原文未保存。"} if raw else {}
     error=data.get("error")
     projected_error={"error":{key:scalar(error[key]) for key in ERROR_KEYS if key in error}} if isinstance(error,dict) else {}
-    if projected_error and name in ("browser_action","browser_task"):
+    if projected_error and name in ("browser_action","browser_task","browser_act_view"):
         step,field,rule=error.get("step"),error.get("field"),error.get("rule")
-        if type(step) is int and 1<=step<=8 and field in ("steps","value","target") and isinstance(rule,str) and rule in CORRECTIONS:
+        if type(step) is int and step>=1 and field in ("steps","value","target","settle_ms") and isinstance(rule,str) and rule in CORRECTIONS:
             projected_error["error"]["advice"]=f"第 {step} 步 {field} 有误。"+CORRECTIONS[rule]
     payload=data.get("data")
     if not isinstance(payload,dict):
         return {"ok":True,"count":len(payload)} if isinstance(payload,list) else {"ok":data.get("ok") is True,**projected_error}
     out={key:scalar(payload[key]) for key in OUT_VALUES if key in payload}
-    if name=="browser_action" and "scrolled" in payload:
+    if name in ("browser_action","browser_act_view") and "scrolled" in payload:
         out.update({key:scalar(payload[key]) for key in MOTION_KEYS if key in payload})
     if name=="browser_task":
         out.update({key:scalar(payload[key]) for key in ("state","reason","failed_step") if key in payload})
-        out["steps"]=[{key:scalar(step[key]) for key in MOTION_KEYS|{"action","observed","status"} if key in step}
-                      for step in payload.get("steps",[])[:8] if isinstance(step,dict)]
+        out["steps"]=[{key:scalar(step[key]) for key in MOTION_KEYS|{"action","observed","status","structure_limited"} if key in step}
+                      for step in payload.get("steps",[]) if isinstance(step,dict)]
     for key in ("controls","tabs","sources","entries","memory","activity","annotations","black","white"):
         if isinstance(payload.get(key),list):
             out[key+"_count"]=len(payload[key])
