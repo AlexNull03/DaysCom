@@ -176,10 +176,38 @@ export function Workspace({ state, call, refresh, close }) {
   </Modal>;
 }
 
-export function Approval({ approval, decide }) {
+export function Approval({ approval, decide:submit }) {
+  const [pending,setPending]=useState(false), [error,setError]=useState('');
+  async function decide(approved,memory) {
+    if (pending) return;
+    setPending(true);
+    try { await submit(approved,memory); }
+    catch (e) { setError(e.message);setPending(false); }
+  }
   const { details } = approval;
+  const source = details.memory;
+  const [summary,setSummary]=useState(source?.summary ?? '');
+  const [shared,setShared]=useState(false);
+  if (source) return <Modal title="确认长期记忆" onClose={()=>decide(false)}>
+    <div className="entry-form">
+      <p className="muted">记忆秘书 · {source.title} · 第 {source.ordinal} 条用户消息</p>
+      <div>来源原句<pre className="approval-preview">{source.quote}</pre></div>
+      <label>记忆摘要<textarea aria-label="记忆摘要" value={summary} onChange={e=>setSummary(e.target.value)}
+        maxLength={500} rows={4}/></label>
+      <label className="check-label"><input type="checkbox" checked={shared} onChange={e=>setShared(e.target.checked)}/>
+        允许当前用户的其他会话引用</label>
+      <p className="muted">{shared?'其他会话可以引用摘要并按权限读取上面的原句。':'仅当前会话可引用。'}可在「记忆整理 → 三级记忆」更正或删除。</p>
+      <ErrorNotice message={error}/>
+      <div className="button-line justify-end">
+        <button autoFocus className="button" disabled={pending} onClick={()=>decide(false)}>不保存</button>
+        <button className="button button--primary" disabled={pending || !summary.trim()}
+          onClick={()=>decide(true,{summary,global_scope:shared})}>保存长期记忆</button>
+      </div>
+    </div>
+  </Modal>;
   return <Modal title="确认工具操作" onClose={() => decide(false)}>
     <p className="approval-title">{approval.title}</p>
+    <ErrorNotice message={error}/>
     {details.location && <p className="approval-detail"><FolderOpen size={16} />{details.location}</p>}
     {details.paths?.map(path => <code className="approval-path" key={path}>{path}</code>)}
     {details.external && <p className="approval-detail">发送到 {details.external}</p>}

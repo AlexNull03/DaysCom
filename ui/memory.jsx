@@ -64,7 +64,7 @@ export default function Memory({ id, call, close }) {
       {view==='long' && <><input aria-label="搜索记忆" placeholder="搜索记忆" value={query} onChange={e=>setQuery(e.target.value)}/>
         <div className="memory-items">{Object.entries(levels).map(([level,label])=> <section key={level}><h3>{label} · {items.filter(item=>item.layer===level).length}</h3>
           {items.filter(item=>item.layer===level).map(item=><div key={item.id+item.version} className="memory-row">
-            <details><summary>来源 · {item.title} · 第 {item.ordinal} 条</summary><p>{item.original}</p></details>
+            <details><summary>来源 · {item.title} · 第 {item.ordinal} 条{item.via_secretary?' · 记忆秘书保存':''}</summary><p>{item.original}</p></details>
             <form className="entry-form" onSubmit={e=>{e.preventDefault();const f=e.currentTarget.elements;save('edit',{action:'save',memory_id:item.id,version:item.version,
               summary:f.summary.value,pinned:f.pinned.checked,global_scope:f.global_scope.checked});}}>
               <textarea name="summary" defaultValue={item.summary} maxLength="500" aria-label="更正记忆"/>

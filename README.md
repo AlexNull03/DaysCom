@@ -2,6 +2,10 @@
 
 一个让用户决定何时陪伴、看什么、能做什么的桌面智能体。希望它既能在聊天中记住前情，也能在读书、看视频、浏览网页和安排生活时理解眼前的内容；用户关掉授权后，它应当停下来。
 
+**0.1.18 · 在聊天中保存长期记忆。** [修订规范](doc/0.1.18%20修订规范.md)
+
+将 `DaysCom-0.1.18.zip` 解压到独立目录并启动。使用询问执行或自由执行，明确告诉 DaysCom 想记住什么。记忆秘书提交保存请求后，核对原话及摘要，需要时勾选跨会话引用，再点「保存长期记忆」。即使使用自由执行，此操作也需要单独确认。可在输入框的「记忆整理 → 三级记忆」管理。只读查询不会自动保存。
+
 **0.1.17 · 三级记忆召回和日程提醒。** [修订规范](doc/0.1.17%20修订规范.md)
 
 解压 `DaysCom-0.1.17.zip` 至独立目录，运行 `DaysCom.exe`。记忆检索覆盖当前会话及授权共享的全部长期记忆。打开日程或日记读写开关后，可以直接在主聊天提出请求。需要自动提醒时，挂载接收会话并启用「AI 日程提醒」。默认提前三天和当天提醒。日记的自动任务也需要保持挂载。应用退出后不会执行，重启后请重新挂载。
@@ -86,13 +90,13 @@ node tests/browser-target-desktop.mjs
 
 ## 构建免安装开发版
 
-当前开发版为 **0.1.17**，保留既有发行包。构建时从独立目录加入锁定的 Browser Use 运行组件。 [0.1.16 修订规范](doc/0.1.16%20修订规范.md) · [问题报告](doc/错误与问题汇报.md)
+当前开发版为 **0.1.18**，保留既有发行包。构建时从独立目录加入锁定的 Browser Use 运行组件。 [0.1.16 修订规范](doc/0.1.16%20修订规范.md) · [问题报告](doc/错误与问题汇报.md)
 
 Windows 提供用户安装包、数据随目录保存的便携包，以及与安装版同用 Electron 用户目录的免安装包。便携包的系统凭据仍由本机凭据库管理。安装包未签名。构建拒绝覆盖已有同版本输出。
 
 ```powershell
 .\.dayscom-venv\Scripts\python.exe -s -X utf8 distribution/windows.py
-$env:DAYSCOM_TEST_EXE=(Resolve-Path -LiteralPath 'release/DaysCom-0.1.17/DaysCom.exe').Path
+$env:DAYSCOM_TEST_EXE=(Resolve-Path -LiteralPath 'release/DaysCom-0.1.18/DaysCom.exe').Path
 node tests/desktop.mjs
 node tests/floating-history.mjs
 node tests/scene-history.mjs

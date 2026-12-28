@@ -43,9 +43,31 @@ HINTS={
     "EMPTY_RESPONSE":"所选模型未返回可用内容。",
     "INVALID_ARGUMENT":"请重新检查工具的参数和范围。",
     "RESULT_UNKNOWN":"操作没有及时返回，请先核对当前目标。",
+    "MEMORY_NOT_FOUND":"本轮没有匹配的可读原文。请先检索，未命中时停止。",
+    "MEMORY_SOURCE":"来源未能对应唯一的本轮用户原话。请补充要记住的事实。",
+    "MEMORY_EXISTS":"该来源已处理。请在记忆整理中核对，不重复提交。",
+    "MEMORY_DECLINED":"你已取消本轮保存，未新增记忆。",
+    "MEMORY_NOT_SAVED":"保存委派没有返回写入回执，请在记忆整理中核对。",
+    "MEMORY_SENSITIVE":"请移除疑似敏感凭据后再保存。",
     "TOOL_FAILED":"工具未完成；请检查目标与设置。",
 }
 
 
-def hint(code):
+DIARY_HINTS = {
+    "day":"日记日期 day 请填写 YYYY-MM-DD 格式的有效日期。",
+    "body":"日记正文 body 需为 1–12000 字的文本。",
+    "tags":"日记标签 tags 请填文本或文本列表，合计不超过 250 字。",
+    "payload":"日记 payload 需为包含 day、body 的 JSON 对象字符串。",
+    "revision":"修改或删除日记需提供原 id 和整数 revision。",
+    "delete":"删除日记时 delete 须为布尔值且提供 id。",
+}
+
+
+def hint(code, stage=None, field=None):
+    if stage=="role":
+        return "当前角色无此权限，需交由相应角色执行。更改场景开关不会扩大角色权限。"
+    if stage=="diary":
+        return DIARY_HINTS.get(field,"请核对日记参数。")
+    if code=="PERMISSION_DENIED" and stage=="permission":
+        return "当前为禁止执行。请按需选择询问执行或自由执行。"
     return HINTS.get(code,"请在工具记录中核对具体状态。")

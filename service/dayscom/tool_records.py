@@ -6,7 +6,7 @@ from .tool_diagnostics import hint
 
 ARG_ENUMS={"action","format","source","kind","service"}
 ARG_VALUES={"seconds","start","end","start_ms","end_ms","marks","overwrite","settle_ms","wait_for_user","pages","cursor","day","zone"}
-OUT_VALUES={"wait_status","reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source","capture_ms","analysis_ms",
+OUT_VALUES={"saved","global_scope","ordinal","wait_status","reused","cell","side","next","available","status","event","range","preview","time_ms","duration_ms","start_ms","end_ms","captured_at","page","source","capture_ms","analysis_ms",
             "hit","frame","requests","tokens","model_response_ms","observation_id","sequence","playerStatus","warning","preview_warning","prepared","scrolled","verified","x","y","action","width","height",
             "vision_route","prepare_ms","model_ms","sample_width","sample_height","original_width","original_height","image_requests","unchanged","controls_total","controls_limited","controls_filtered","sent_inputs","structure_limited","sent","observation_failed","truncated","next_cursor"}
 MOTION_KEYS={"scrolled","direction","before","after","delta","at_top","at_bottom","sent"}
@@ -18,6 +18,10 @@ def tool_detail(projected):
     data=projected.get("data") or {}
     if data.get("sent") and data.get("observation_failed"):
         return "输入已发，后续观察失败。只需重新观察，不要重发输入。"+hint(error.get("code"))
+    if error.get("stage") in ("role","diary","permission"):
+        return hint(error.get("code"),error.get("stage"),error.get("field"))
+    if data.get("saved") is True:
+        return "已确认保存长期记忆，可在记忆整理中核对。"
     if error.get("advice"):
         return error["advice"]
     if data.get("state")=="interrupted":
@@ -80,7 +84,7 @@ def public_args(name, raw):
             out[key]=value
         elif key=="value" and data.get("action") in ("canvas_click","visual_click","click_at") and isinstance(value,str) and re.fullmatch(r"\d{1,5},\d{1,5}",value):
             out["value"]=value
-        elif key in ("target","path","destination","text","value","question","input","query","payload","id","image_id"):
+        elif key in ("target","path","destination","text","value","question","input","query","payload","id","image_id","source_quote","summary"):
             out[key]="[内容未保留]" if value else ""
     return out
 

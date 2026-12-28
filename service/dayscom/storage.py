@@ -97,6 +97,8 @@ class Storage:
             from .proactive import SCHEMA as proactive_schema
             from .extensions import SCHEMA as extension_schema
             db.executescript(planner_schema + exchange_schema + memory_schema + proactive_schema + extension_schema)
+            db.execute("""CREATE TABLE IF NOT EXISTS tool_issue(
+                trace TEXT PRIMARY KEY REFERENCES audit(id) ON DELETE CASCADE, stage TEXT NOT NULL, field TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS chat_timeline(
                 message_id TEXT PRIMARY KEY REFERENCES message ON DELETE CASCADE, blocks TEXT NOT NULL)""")
             if not any(row["name"] == "display_name" for row in db.execute("PRAGMA table_info(model)")):

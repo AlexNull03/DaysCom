@@ -876,9 +876,9 @@ export default function App() {
       <div className="button-line justify-end"><button className="button button--primary" disabled={!rename.title.trim()}>保存名称</button></div></form>
     </Modal>}
     {approval && <Approval key={approval.approval_id} approval={approval}
-      decide={direct(async approved => {
-        await call('tool.decide', { approval_id: approval.approval_id, approved });
+      decide={async (approved,memory) => {
+        await call('tool.decide', { approval_id: approval.approval_id, approved, memory });
         setApprovals(currentItems => currentItems.filter(item => item.approval_id !== approval.approval_id));
-      })} />}
+      }} />}
   </div></div>;
 }
