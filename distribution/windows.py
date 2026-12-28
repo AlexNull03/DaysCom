@@ -39,7 +39,11 @@ def build(folder):
     app=folder/'resources/app'
     app.mkdir(parents=True)
     meta=json.loads((ROOT/'package.json').read_text(encoding='utf-8-sig'))
-    (app/'package.json').write_text(json.dumps({'name':'DaysCom','version':meta['version'],'main':'desktop/main.cjs'}),encoding='utf8')
+    (app/'package.json').write_text(json.dumps({
+        'name':'DaysCom', 'version':meta['version'], 'main':'desktop/main.cjs',
+        'license':meta['license'],
+    }),encoding='utf8')
+    shutil.copyfile(ROOT/'LICENSE',app/'LICENSE')
     for name in ('desktop','dist','ffmpeg'):
         tree(ROOT/name,app/name)
     (app/'service').mkdir()
